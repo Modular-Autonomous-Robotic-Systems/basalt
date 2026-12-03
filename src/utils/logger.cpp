@@ -380,6 +380,25 @@ Logger::Logger(const std::string& outputDirectory, bool consoleEnabled)
               {"grad_local_map", "f"}, {"hess_local_map", "f"},
               {"sigma_step", "f"}});
 
+    // event 0 before and 1 after the solve of optimize, 2 after
+    // marginalize, 3 after the reset to the last stationary state, 4 after a
+    // coarse installation, 5 after a delayed installation.
+    Register("vio_prior", "[VIO][prior]",
+             {{"t_ns", "ns"}, {"event", "count"}, {"rows", "count"},
+              {"cols", "count"}, {"cost_reported", "f"},
+              {"cost_full", "f"}, {"cost_const", "f"}, {"cost_min", "f"},
+              {"quad", "f"}, {"lin", "f"}, {"has_gs", "count"},
+              {"gs_delta", "vec3"}, {"gs_mean", "vec3"}, {"gs_quad", "f"},
+              {"gs_lin", "f"}, {"state_ns", "ns"}, {"state_dp", "vec3"},
+              {"state_drot", "f"}, {"state_dv", "vec3"},
+              {"state_dbg", "f"}, {"state_dba", "vec3"},
+              {"state_v", "vec3"}, {"state_v_prior", "vec3"},
+              {"state_ba", "vec3"}, {"state_ba_prior", "vec3"},
+              {"state_quad", "f"}, {"state_lin", "f"},
+              {"poses", "count"}, {"pose_dp_max", "f"},
+              {"pose_drot_max", "f"}, {"pose_mean_dp_max", "f"},
+              {"pose_quad", "f"}, {"pose_lin", "f"}});
+
     Register("vio_gravity_scale", "[VIO][gravity-scale]",
              {{"t_ns", "ns"}, {"epoch", "count"}, {"sigma_step", "f"},
               {"tilt_step_deg", "f"}, {"scale_cumulative", "f"},
@@ -401,7 +420,8 @@ Logger::Logger(const std::string& outputDirectory, bool consoleEnabled)
               {"coarse_spans", "count"}, {"coarse_bg", "f"},
               {"coarse_max_vel_inc", "f"}, {"coarse_iterations", "count"},
               {"coarse_timed_out", "count"}, {"wait", "ms"},
-              {"motion_index", "count"}, {"fold_settled", "count"}});
+              {"motion_index", "count"}, {"coarse_step", "f"},
+              {"coarse_converged", "count"}});
 
     Register("vio_assoc", "[VIO][assoc]",
              {{"t_ns", "ns"}, {"of_obs", "count"}, {"connected0", "count"},
@@ -884,6 +904,45 @@ void Logger::AddVioLocalMap(int64_t tNs, int keyframes, int pairs,
 
 void Logger::PrintVioLocalMap() { Emit("vio_local_map"); }
 
+void Logger::AddVioPrior(int64_t tNs, const VioPriorRow& row) {
+    if (!mpEnabled) return;
+    AggregateStats& s = mpAggregates.at("vio_prior");
+    s.add_int("t_ns", tNs);
+    s.add("event", double(row.mEvent));
+    s.add("rows", double(row.mRows));
+    s.add("cols", double(row.mCols));
+    s.add("cost_reported", row.mCostReported);
+    s.add("cost_full", row.mCostFull);
+    s.add("cost_const", row.mCostConst);
+    s.add("cost_min", row.mCostMin);
+    s.add("quad", row.mQuad);
+    s.add("lin", row.mLin);
+    s.add("has_gs", double(row.mHasGs));
+    s.add("gs_delta", Eigen::VectorXd(row.mGsDelta));
+    s.add("gs_mean", Eigen::VectorXd(row.mGsMean));
+    s.add("gs_quad", row.mGsQuad);
+    s.add("gs_lin", row.mGsLin);
+    s.add_int("state_ns", row.mStateNs);
+    s.add("state_dp", Eigen::VectorXd(row.mStateDp));
+    s.add("state_drot", row.mStateDrot);
+    s.add("state_dv", Eigen::VectorXd(row.mStateDv));
+    s.add("state_dbg", row.mStateDbg);
+    s.add("state_dba", Eigen::VectorXd(row.mStateDba));
+    s.add("state_v", Eigen::VectorXd(row.mStateV));
+    s.add("state_v_prior", Eigen::VectorXd(row.mStateVPrior));
+    s.add("state_ba", Eigen::VectorXd(row.mStateBa));
+    s.add("state_ba_prior", Eigen::VectorXd(row.mStateBaPrior));
+    s.add("state_quad", row.mStateQuad);
+    s.add("state_lin", row.mStateLin);
+    s.add("poses", double(row.mPoses));
+    s.add("pose_dp_max", row.mPoseDpMax);
+    s.add("pose_drot_max", row.mPoseDrotMax);
+    s.add("pose_mean_dp_max", row.mPoseMeanDpMax);
+    s.add("pose_quad", row.mPoseQuad);
+    s.add("pose_lin", row.mPoseLin);
+    s.CommitRow();
+}
+
 void Logger::AddVioGravityScale(int64_t tNs, int64_t epoch, double sigmaStep,
                                 double tiltStepDeg, double scaleCumulative,
                                 double tiltCumulativeDeg, int swapEvent,
@@ -918,7 +977,7 @@ void Logger::AddVioDelayedMarg(int64_t tNs, int steps, int records,
                                double coarseBg, double coarseMaxVelInc,
                                int coarseIterations, int coarseTimedOut,
                                double waitSeconds, int motionIndex,
-                               int foldSettled) {
+                               double coarseStep, int coarseConverged) {
     if (!mpEnabled) return;
     AggregateStats& s = mpAggregates.at("vio_delayed_marg");
     s.add_int("t_ns", tNs);
@@ -949,7 +1008,8 @@ void Logger::AddVioDelayedMarg(int64_t tNs, int steps, int records,
     s.add("coarse_timed_out", double(coarseTimedOut));
     s.add("wait", waitSeconds);
     s.add("motion_index", double(motionIndex));
-    s.add("fold_settled", double(foldSettled));
+    s.add("coarse_step", coarseStep);
+    s.add("coarse_converged", double(coarseConverged));
     s.CommitRow();
 }
 

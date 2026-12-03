@@ -68,6 +68,9 @@ struct VioConfig {
     //  double vio_outlier_threshold;
     //  int vio_filter_iteration;
     int vio_max_iterations;
+    // Largest component of an accepted step below which the estimator's
+    // Levenberg-Marquardt iterations end.
+    double vio_converge_step;
 
     double vio_obs_std_dev;
     double vio_obs_huber_thresh;
@@ -137,8 +140,8 @@ struct VioConfig {
     bool vio_stationary_enable_start_latch;
     int vio_stationary_latch_frames;
     // Optimise gravity direction and metric scale until vio_gs_duration_s
-    // seconds after the first frame of confirmed motion, then fold them into
-    // the state. Requires
+    // seconds after the first delayed install, then fold them into the
+    // state. Requires
     // vio_linearization_type ABS_QR and vio_sqrt_marg.
     bool vio_gs_enable;
     double vio_gs_duration_s;
@@ -173,17 +176,22 @@ struct VioConfig {
     // keyframes and restarting the store from that prior.
     bool vio_gs_dm_delay_from_motion;
     // Standard deviations of the coarse optimisation's prior on its one
-    // gyroscope and accelerometer bias, centred on the window's estimate,
-    // 0 disables.
+    // gyroscope and accelerometer bias, centred on the last stationary
+    // state's biases, or zero without a stationary period, 0 disables.
     double vio_gs_dm_coarse_bg_prior_std;
     double vio_gs_dm_coarse_ba_prior_std;
-    // Fold the period once the cumulative scale and gravity direction have
-    // stayed within the two thresholds over the last
-    // vio_gs_dm_fold_settle_count marginalisations of the delayed phase, 0
-    // disables.
-    double vio_gs_dm_fold_settle_scale;
-    double vio_gs_dm_fold_settle_tilt_deg;
-    int vio_gs_dm_fold_settle_count;
+    // Keyframes known to the store before a coarse optimisation runs, and
+    // the most keyframes one coarse optimisation holds, at most 100.
+    int vio_gs_dm_coarse_min_keyframes;
+    int vio_gs_dm_coarse_max_keyframes;
+    // Largest change of the log scale one coarse optimisation applies, 0
+    // disables the limit.
+    double vio_gs_dm_coarse_step_max;
+    // The coarse phase ends once vio_gs_dm_coarse_converge_count consecutive
+    // coarse optimisations estimated the scale with a log scale change of at
+    // most vio_gs_dm_coarse_converge_step, a count of 0 disables.
+    double vio_gs_dm_coarse_converge_step;
+    int vio_gs_dm_coarse_converge_count;
     // Prior on the tilt of gravity relative to its initial estimate, on the
     // first state in the initial prior and on the block in every coarse
     // optimisation, degrees, 0 disables.

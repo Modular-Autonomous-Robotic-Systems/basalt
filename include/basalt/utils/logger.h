@@ -107,6 +107,50 @@ struct OpticalFlowTrackStats {
     std::vector<std::pair<size_t, int>> mvDeaths;
 };
 
+/// The VIO marginalisation prior in sqrt form, 0.5 |J (delta + x) + r|^2,
+/// split by block. delta is each prior state's displacement from its
+/// linearisation point and mean the prior's own minimiser in the same
+/// coordinates. A block's quad is 0.5 |J_i delta_i|^2 and its lin
+/// delta_i^T (J^T r)_i, so the lin terms sum to the linear part of the
+/// reported cost.
+struct VioPriorRow {
+    int mEvent = 0;
+    int mRows = 0;
+    int mCols = 0;
+    double mCostReported = 0.0;
+    double mCostFull = 0.0;
+    double mCostConst = 0.0;
+    double mCostMin = 0.0;
+    double mQuad = 0.0;
+    double mLin = 0.0;
+
+    bool mHasGs = false;
+    Eigen::Vector3d mGsDelta = Eigen::Vector3d::Zero();
+    Eigen::Vector3d mGsMean = Eigen::Vector3d::Zero();
+    double mGsQuad = 0.0;
+    double mGsLin = 0.0;
+
+    int64_t mStateNs = 0;
+    Eigen::Vector3d mStateDp = Eigen::Vector3d::Zero();
+    double mStateDrot = 0.0;
+    Eigen::Vector3d mStateDv = Eigen::Vector3d::Zero();
+    double mStateDbg = 0.0;
+    Eigen::Vector3d mStateDba = Eigen::Vector3d::Zero();
+    Eigen::Vector3d mStateV = Eigen::Vector3d::Zero();
+    Eigen::Vector3d mStateVPrior = Eigen::Vector3d::Zero();
+    Eigen::Vector3d mStateBa = Eigen::Vector3d::Zero();
+    Eigen::Vector3d mStateBaPrior = Eigen::Vector3d::Zero();
+    double mStateQuad = 0.0;
+    double mStateLin = 0.0;
+
+    int mPoses = 0;
+    double mPoseDpMax = 0.0;
+    double mPoseDrotMax = 0.0;
+    double mPoseMeanDpMax = 0.0;
+    double mPoseQuad = 0.0;
+    double mPoseLin = 0.0;
+};
+
 /// Owns one AggregateStats per class of diagnostic record and exposes one
 /// named recording method and one named rendering method per class. The
 /// constructor registers every column and format, so a call site never
@@ -197,6 +241,7 @@ public:
                         double gradLocalMap, double hessLocalMap,
                         double sigmaStep);
     void PrintVioLocalMap();
+    void AddVioPrior(int64_t tNs, const VioPriorRow& row);
     void AddVioDelayedMarg(int64_t tNs, int steps, int records, int started,
                            int installed, int coarse, double anchorSigma,
                            double anchorTiltDeg, double jobSeconds,
@@ -209,7 +254,8 @@ public:
                            int coarseSpans, double coarseBg,
                            double coarseMaxVelInc, int coarseIterations,
                            int coarseTimedOut, double waitSeconds,
-                           int motionIndex, int foldSettled);
+                           int motionIndex, double coarseStep,
+                           int coarseConverged);
     void AddVioGravityScale(int64_t tNs, int64_t epoch, double sigmaStep,
                             double tiltStepDeg, double scaleCumulative,
                             double tiltCumulativeDeg, int swapEvent,

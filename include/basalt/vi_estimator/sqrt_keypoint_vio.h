@@ -215,6 +215,9 @@ public:
     void debug_finalize() override;
 
     void logMargNullspace();
+    // Records the marginalisation prior split by block, event naming the
+    // operation that preceded the record.
+    void LogPrior(int event) const;
     Eigen::VectorXd checkMargNullspace() const;
     Eigen::VectorXd checkMargEigenvalues() const;
 
@@ -336,11 +339,16 @@ private:
     int mpGsVisualImuFull = 0;
     // Delayed marginalisation, plans/delayed_marginalisation.md. mpDm is the
     // store, kept for the whole period. The block is held in the window while
-    // mpDmCoarse is set, until the store first holds vio_gs_dm_delay steps.
+    // mpDmCoarse is set, until the store first holds vio_gs_dm_delay steps or
+    // the coarse scale converges.
     std::unique_ptr<DelayedMarginalisation<Scalar>> mpDm;
     std::future<std::shared_ptr<DelayedMargJob<Scalar>>> mpDmFuture;
     bool mpDmCoarse = true;
     bool mpDmForceReplace = false;
+    // A converged coarse phase is followed by one readvance at the final
+    // block, whose installation folds the period.
+    bool mpGsFoldAfterReplace = false;
+    bool mpGsFoldPending = false;
     int64_t mpDmLastCoarseKeyframe = -1;
     double mpDmStoreSeconds = 0;
     // Steps pushed into the store before the period's first moving frame.
@@ -349,10 +357,15 @@ private:
     // marginalisation resets the prior to the last stationary state.
     bool mpDmResetPending = false;
     bool mpWasStationary = false;
-    // Epochs of the last vio_gs_dm_fold_settle_count + 1 marginalisations of
-    // the delayed phase, and whether they satisfy the fold test.
-    std::deque<int64_t> mvpGsFoldEpochs;
-    bool mpGsFoldSettled = false;
+    // Centres of the coarse optimisation's bias priors, the biases of the last
+    // stationary state, or zero when no stationary period was seen.
+    Vec3 mpDmBiasAnchorG = Vec3::Zero();
+    Vec3 mpDmBiasAnchorA = Vec3::Zero();
+    // Consecutive coarse installations that estimated the scale with a change
+    // of at most vio_gs_dm_coarse_converge_step.
+    int mpDmCoarseConverged = 0;
+    // Time of the first delayed install, from which vio_gs_duration_s counts.
+    int64_t mpGsDelayedStartNs = -1;
     int mpGsVisualImuRot = 0;
     Scalar mpGsVisualImuScaleCol = 0;
     int frames_after_kf;

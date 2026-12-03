@@ -122,7 +122,7 @@ The zero targets are invariant under a re-centring, so only the rows' weights ch
 
 ### Change 4. The coarse optimisation's bias prior, `include/basalt/vi_estimator/delayed_marginalisation.h` and `MakeDelayedJob`
 
-`DelayedMargJob` gains `mBgPrior`, `mBaPrior`, `mBgPriorW` and `mBaPriorW`. With a positive weight the bias starts at the prior's mean instead of zero, and the residual $\mathbf{b} - \bar{\mathbf{b}}$ with information $w$ enters the cost, the diagonal of columns 3 to 5 or 6 to 8, and the gradient. `MakeDelayedJob` sets the means to the newest window state's biases and the weights to the inverse squares of the two keys.
+`DelayedMargJob` gains `mBgPrior`, `mBaPrior`, `mBgPriorW` and `mBaPriorW`. With a positive weight the bias starts at the prior's mean instead of zero, and the residual $\mathbf{b} - \bar{\mathbf{b}}$ with information $w$ enters the cost, the diagonal of columns 3 to 5 or 6 to 8, and the gradient. `MakeDelayedJob` sets the means to the biases of the last stationary state, or to zero when no stationary period was seen (Change 9), and the weights to the inverse squares of the two keys. (Note, 2026-11-25. The means were previously the newest window state's biases, which every coarse installation overwrites with the job's result, so the centre moved with each job and the bias ratcheted, Change 9.)
 
 Backwards compatibility. With both keys at zero the solve is DM-VIO's, from zero without a prior.
 
@@ -168,6 +168,136 @@ Backwards compatibility. With the key false, nothing is reset and the end condit
 
 `doc/VIO.md` gains §3.2.8 on the stationary residuals and the warm start, and §3.3.4 and §3.3.5 the delay from the end of the stationary period, the coarse bias prior, the landmark rescale and the settled fold.
 
+### Change 9. A fixed centre for the coarse bias prior, `include/basalt/vi_estimator/sqrt_keypoint_vio.h`, `SqrtKeypointVioEstimator::ResetPriorToLastState`, `MakeDelayedJob`, `data/sitl_config_vo.json`
+
+Need. `InstallCoarseJob` writes the solved biases into every window state and record, so a prior centred on the newest window state is centred on the previous job's result. Each job may then move the bias by about one deviation, and $K$ installs by $K$ deviations, with no residual that remembers the warm start. In the slow SITL take-offs the coarse accelerometer bias climbed to 1.14 m/s² in `2026-11-24_18-15-31`, and the gyroscope bias to 0.039 rad/s, twenty deviations, in `2026-11-24_23-01-56`, with an unbiased simulated IMU. The largest coarse accelerometer bias in the first 10 s separated failed from good flights with an AUC of 0.79 over 56 flights (`../context/takeoff_scale_initialisation.md` §4.4, §4.7, recommendation 1 of §11).
+
+Design. The prior's centre is set once, to the biases of the last stationary state at the reset of Change 5, and held for the whole coarse phase. Without a stationary period, for example when the start latch closes at once, the centre is zero, as in ORB-SLAM3's first inertial initialisation, whose prior is centred at zero (`Optimizer::InertialOptimization`, `bprior.setZero()`). The deviation then bounds the total departure from the warm start. The delayed phase carries no bias prior, so the relaxation at the end of the coarse phase is the existing hand over to the window's bias random walk. The coarse solve starts at the prior's centre, which `DelayedMargJob::Coarse` already does.
+
+Code snippet, `include/basalt/vi_estimator/sqrt_keypoint_vio.h`.
+
+```cpp
+    // Centres of the coarse optimisation's bias priors, the biases of the last
+    // stationary state, or zero when no stationary period was seen.
+    Vec3 mpDmBiasAnchorG = Vec3::Zero();
+    Vec3 mpDmBiasAnchorA = Vec3::Zero();
+```
+
+`ResetPriorToLastState`, after the assertions that find `stateId`, the one window state the prior keeps, which `marginalize` leaves in `frame_states`.
+
+```cpp
+    {
+        const PoseVelBiasState<Scalar>& last =
+            frame_states.at(stateId).getState();
+        mpDmBiasAnchorG = last.bias_gyro;
+        mpDmBiasAnchorA = last.bias_accel;
+    }
+```
+
+`MakeDelayedJob`, the coarse branch.
+
+```cpp
+        // The prior's centre stays fixed for the whole coarse phase, so that
+        // its deviation bounds the total change of the bias rather than the
+        // change per install.
+        if (config.vio_gs_dm_coarse_bg_prior_std > 0) {
+            const Scalar s = Scalar(config.vio_gs_dm_coarse_bg_prior_std);
+            job->mBgPrior = mpDmBiasAnchorG;
+            job->mBgPriorW = Scalar(1) / (s * s);
+        }
+        if (config.vio_gs_dm_coarse_ba_prior_std > 0) {
+            const Scalar s = Scalar(config.vio_gs_dm_coarse_ba_prior_std);
+            job->mBaPrior = mpDmBiasAnchorA;
+            job->mBaPriorW = Scalar(1) / (s * s);
+        }
+```
+
+The comments of `DelayedMargJob::Coarse`, its bias prior members and its prior residual no longer describe the centre as the window's estimate or the start as zero.
+
+Configuration. `vio_gs_dm_coarse_ba_prior_std` in `data/sitl_config_vo.json` goes from 0.1 to 0.05 m/s², since the deviation now bounds the total and the coarse accelerometer bias of the successful flights was 0.03 to 0.06 m/s². `vio_gs_dm_coarse_bg_prior_std` stays at 0.002 rad/s, twice the gyroscope bias precision of a 4 s stationary period (Change 1).
+
+Backwards compatibility. Every other configuration sets both deviations to zero, so no prior is built and the solve starts at zero as before. The meaning of the two keys changed in place, at the user's request, without a new key. The anchor is written only by `ResetPriorToLastState`, which runs only with `vio_gs_dm_delay_from_motion`. A reset after the coarse phase, should the vehicle stop again, updates the anchor without effect, since only coarse jobs read it.
+
+### Change 10. The prior record `vio_prior`, `include/basalt/utils/logger.h`, `src/utils/logger.cpp`, `SqrtKeypointVioEstimator::LogPrior`
+
+Need. In the failed flights of 2026-11-24 and 2026-11-25 the marginalisation prior term of `vio_solver_iter.csv` reached $-10^5$ to $-5 \times 10^6$ after lift-off while vision and IMU stayed normal (`../context/takeoff_scale_initialisation.md` §14.3). `marginalize` stores the prior's residual as $\mathbf{r} = \mathbf{res} - \mathbf{J} \boldsymbol{\delta}$, $\boldsymbol{\delta}$ being each prior state's displacement from its first estimate linearisation point, so the reported term $\frac{1}{2}|\mathbf{J} \boldsymbol{\delta} + \mathbf{r}|^2 - \frac{1}{2}|\mathbf{r}|^2$ is large and negative either when the states have moved far from their linearisation points or when the prior itself is inconsistent. The existing logs cannot tell the two apart or name the block responsible.
+
+Design. One row per prior event, splitting the sqrt prior $\frac{1}{2}|\mathbf{J} (\boldsymbol{\delta} + \mathbf{x}) + \mathbf{r}|^2$ by block. The row holds the reported cost, the full cost $\frac{1}{2}|\mathbf{J} \boldsymbol{\delta} + \mathbf{r}|^2$, the dropped constant $\frac{1}{2}|\mathbf{r}|^2$, the cost at the prior's own minimiser $\boldsymbol{\mu} = \arg\min |\mathbf{J} \boldsymbol{\mu} + \mathbf{r}|$ (zero for a full rank prior), and, for the gravity and scale block, the one pose velocity bias state and the keyframe poses, the displacement $\boldsymbol{\delta}_i$, the minimiser $\boldsymbol{\mu}_i$, the block's quadratic $\frac{1}{2}|\mathbf{J}_i \boldsymbol{\delta}_i|^2$ and its linear term $\boldsymbol{\delta}_i^\top (\mathbf{J}^\top \mathbf{r})_i$. The linear terms sum to the linear part of the reported cost, so the block that carries it is read off directly. For the state the row also holds its current velocity and accelerometer bias and the values the prior prefers, the linearisation point plus $\boldsymbol{\mu}_i$, which shows whether the prior pins a velocity of zero after the stationary reset (§14.2 of the context file).
+
+| `event` | Written | Call site |
+|---|---|---|
+| 0 | before the solve | `optimize`, before the iteration loop |
+| 1 | after the solve, before the block is re-centred | `optimize`, after the loop |
+| 2 | after the new prior is re-centred | `marginalize`, after `RecentrePriorsGS` or the plain re-centring |
+| 3 | after the stationary reset | end of `ResetPriorToLastState` |
+| 4 | after a coarse installation | the `install` lambda of `UpdateDelayedMarg` |
+| 5 | after a delayed installation | the `install` lambda of `UpdateDelayedMarg` |
+
+`VioPriorRow` in `include/basalt/utils/logger.h` carries the columns, `Logger::AddVioPrior` writes them, and `SqrtKeypointVioEstimator::LogPrior(int event) const` computes them from `marg_data`. It returns without a row when logging is disabled, the prior is not in sqrt form, or a prior state is missing or not linearised, so that it never asserts where `computeDelta` would. The minimiser comes from `colPivHouseholderQr` on a matrix of at most about 60 columns, negligible beside a frame's solve.
+
+```cpp
+    VecX delta = VecX::Zero(n);
+    // ... filled per block from mGsState->GetDelta(), frame_poses and
+    // frame_states getDelta(), returning when a state is missing
+    const MatX& J = marg_data.H;
+    const VecX& r = marg_data.b;
+    const VecX Jd = J * delta;
+    const VecX grad = J.transpose() * r;
+    const VecX mean = J.colPivHouseholderQr().solve(-r);
+    row.mCostFull = 0.5 * double((Jd + r).squaredNorm());
+    row.mCostConst = 0.5 * double(r.squaredNorm());
+    row.mCostReported = row.mCostFull - row.mCostConst;
+    row.mCostMin = 0.5 * double((J * mean + r).squaredNorm());
+```
+
+How to read it. A large negative `cost_reported` with a small `cost_full` and `cost_min` means the states have moved far from the prior's linearisation points, the first estimate Jacobians are stale, and the block with the largest `*_quad` and most negative `*_lin` has moved. A large `cost_full` or `cost_min` means the prior is inconsistent with itself or with the current states. `state_v_prior` near zero against a climbing `state_v` after event 3 confirms that the reset pins the velocity of a moving vehicle.
+
+Backwards compatibility. Diagnostics only. No estimator state is written, and every call returns at once when the logger is disabled. A new file `vio_prior.csv` appears in the log directory, and no existing record changes.
+
+### Change 11. An earlier, bounded and self ending coarse phase, `include/basalt/utils/vio_config.h`, `src/utils/vio_config.cpp`, `data/*.json`, `data/iccv21/basalt_batch_config.toml`, `DelayedMargJob::Coarse`, `UpdateDelayedMarg`, `MakeDelayedJob`, `ResetPriorToLastState`, `Logger::AddVioDelayedMarg`
+
+Need. The six flights of 2026-11-25 (`../context/takeoff_scale_initialisation.md` §14.6 to §14.8) located two defects of the coarse phase.
+
+1. The first coarse job ran 1.0 to 1.1 s after the stationary release in every flight, since the reset empties the store's keyframes and a job needs more than five, and in that interval the window shrank the keyframe trajectory to 0.24 to 0.78 of the truth.
+2. Once a fast take-off had converged, by about 2.5 s with every released step below 0.01 in log scale, the phase still ran until the store held `vio_gs_dm_delay` = 200 steps, 10.6 s, re-solving over a span that grew to 66 keyframes of near constant velocity. Its steps alternated in sign with growing amplitude and the last, $-1.32$ at 10.6 s in `17-33-14`, multiplied a correct scale by 0.27. The slow take-offs released first steps of $-0.73$ to $-1.73$ at costs in the thousands.
+
+Design. Four limits, each a configuration key whose default reproduces the former behaviour.
+
+| Key | Type | Default | SITL | Meaning |
+|---|---|---|---|---|
+| `vio_gs_dm_coarse_min_keyframes` | `int` | 6 | 3 | keyframes known to the store before a coarse job runs, the former `> 5` |
+| `vio_gs_dm_coarse_max_keyframes` | `int` | 100 | 30 | most keyframes one coarse job holds, at most `kCoarseMaxKeyframes` = 100 |
+| `vio_gs_dm_coarse_step_max` | `double` | 0 | 0.1 | largest log scale change one coarse job applies, 0 for no limit |
+| `vio_gs_dm_coarse_converge_step` | `double` | 0 | 0.01 | log scale change below which a released job counts as converged |
+| `vio_gs_dm_coarse_converge_count` | `int` | 0 | 5 | consecutive converged released installs that end the coarse phase, 0 disables |
+
+The SITL values follow from the flights. Three keyframes let the first job run at about a third of the former delay, inside the take-off's acceleration, where the scale is most observable. Thirty keyframes, about 5 s, keep the span below the 42 at which `17-33-14`'s steps began to grow. A step limit of 0.1 leaves the first released steps of the fast take-offs, $+0.03$ to $+0.08$, untouched and turns the slow take-offs' $\pm 1.3$ to $\pm 1.7$ into a ramp of at most 10 % per job. Five consecutive steps within 0.01 would have ended the phase at about 3.0 s in `17-05-43` and 3.2 s in `17-33-14`, with the window at 0.9 to 1.0 of the true speed.
+
+Code snippets. `DelayedMargJob` gains the inputs `mMaxKeyframes` and `mScaleStepMax` and the output `mCoarseStep`, the log scale change the optimisation estimated before the limit, zero when the scale was held. `Coarse` trims the chain to the newest spans and limits only the block's change, so that the velocity increments, computed as $\mathbf{u} / s$ at the estimated $s$, stay consistent with the held positions in the estimator's units and the next job continues the ramp.
+
+```cpp
+        const int maxSpans =
+            std::clamp(mMaxKeyframes, 2, int(kCoarseMaxKeyframes)) - 1;
+        DelayedMargKfChain<Scalar> chain = mKfChain;
+        for (const auto& meas : mvWindowImu) {
+            chain.Add(meas, mvKeyframes, maxSpans);
+        }
+        while (int(chain.mvSpans.size()) > maxSpans) chain.mvSpans.pop_front();
+        // ...
+        const Scalar s = s0 * (Scalar(1) + eta);
+        mCoarseStep = std::log(s) - sigma0;
+        mCoarseSigma = mScaleStepMax > 0
+                           ? sigma0 + std::clamp(mCoarseStep, -mScaleStepMax,
+                                                 mScaleStepMax)
+                           : std::log(s);
+```
+
+`MakeDelayedJob` sets `job->mMaxKeyframes` and `job->mScaleStepMax` from the keys. `SqrtKeypointVioEstimator` gains `mpDmCoarseConverged`, incremented by every coarse installation that freed the scale with $|$`mCoarseStep`$|$ at most `vio_gs_dm_coarse_converge_step` and reset to zero by any other coarse installation and by `ResetPriorToLastState`. `UpdateDelayedMarg` ends the coarse phase when the store reaches the delay or when the counter reaches `vio_gs_dm_coarse_converge_count`, through the same assignments as before, `mpDmCoarse = false` and `mpDmForceReplace = true`, so that a smoothed delayed readvance starts the delayed phase. `DelayedMarginalisation::AdvanceBoundary` moves steps into the boundary only beyond the delay, independently of `mpDmCoarse`, so a delayed phase that starts with fewer steps readvances the shorter store until it fills. The coarse start condition becomes `int(mpDm->Keyframes().size()) >= config.vio_gs_dm_coarse_min_keyframes`. `vio_delayed_marg.csv` gains `coarse_step` and `coarse_converged`.
+
+Backwards compatibility. At the defaults, 6, 100, 0, 0 and 0, the start condition is the former `> 5`, the span limit equals `kCoarseMaxKeyframes`, the step is not limited and the convergence end never fires, so every configuration other than `data/sitl_config_vo.json` behaves as before. Every configuration source carries the five keys, since a missing key is fatal to the cereal reader. Two columns are appended to `vio_delayed_marg.csv`, read by name in `scripts/analysis/analysis.py`.
+
+What it does not do. The window can still shrink in the shortened interval before the first job, about 0.3 to 0.5 s, and the release test still has no hysteresis, so a variance hovering at its threshold can still toggle the scale between held and free. After the phase ends, a free block in constant velocity flight still wanders under the random walk (§14.5 item 3 of the context file).
+
 ## 4. Blast radius
 
 | Symbol | Consumers | Effect |
@@ -181,6 +311,13 @@ Backwards compatibility. With the key false, nothing is reset and the end condit
 | `DelayedMargJob::Coarse` | the coarse job | prior when enabled |
 | `InstallCoarseJob` | the coarse installation | landmarks rescaled |
 | `Logger::AddVioDelayedMarg` | one caller, the dashboard | two appended columns |
+| `MakeDelayedJob`, coarse branch | the coarse job when either bias deviation is positive, only `data/sitl_config_vo.json` | prior centred on the last stationary state's biases or zero, fixed for the coarse phase, Change 9 |
+| `ResetPriorToLastState` | `UpdateDelayedMarg` | also stores the bias anchor, Change 9 |
+| `SqrtKeypointVioEstimator::LogPrior`, `Logger::AddVioPrior` | `optimize`, `marginalize`, `ResetPriorToLastState`, `UpdateDelayedMarg` | new `vio_prior.csv`, no state written, Change 10 |
+| `DelayedMargJob::Coarse` | every coarse job | span and step limits, inert at their defaults, Change 11 |
+| `UpdateDelayedMarg` | the VIO thread | start threshold from a key, convergence end of the coarse phase, Change 11 |
+| `Logger::AddVioDelayedMarg` | `UpdateDelayedMarg` only | two appended columns, Change 11 |
+| `VioConfig` | all seven `data/*_config*.json` and the batch `.toml` | five new keys, Change 11 |
 
 ## 5. Validation
 
@@ -190,6 +327,10 @@ Backwards compatibility. With the key false, nothing is reset and the end condit
 4. The flight of §1.6 led to the removal of the zero velocity rows from Change 3, checked on 2026-11-15 with `-fsyntax-only` of `sqrt_keypoint_vio.cpp`. The next flight should show ground positions that drift by about the true settling, a visual cost at the first triangulation of the order of the 29 of `2026-11-15_18-12-31`, and an estimated height that follows ground truth through lift off. If it still freezes, the next suspect is the coarse installation, which sets the window's velocities from the held keyframe positions, §1.5.
 5. The flight of §1.7 led to the reset of Change 5, checked on 2026-11-15 with `-fsyntax-only` of `sqrt_keypoint_vio.cpp` and eleven tests of the harness, the new `DelayedMargStoreResetTest` among them. The next flight should show `frame_poses` at zero in `vio_marg` at the first moving frame, a first triangulation without stationary keyframes, and an estimated height that follows ground truth through lift off.
 6. Outstanding replays of `/ws/data/telemetry_35` and `/ws/data/telemetry_36`. In SITL the inertial measurements carry no generated bias, so the biases at lift off should be near zero, the gyroscope bias within about 0.002 rad/s and the vertical accelerometer bias within about 0.05 m/s². Compare the scale ratio and tilt error of the first 30 s after lift off with the two runs of §1.2, with and without the zero motion rows, and with the period disabled through `vio_gs_enable`, since a warm started window may not need it.
+
+7. Change 9, run on 2026-11-25 in the dev container. `-fsyntax-only` of `sqrt_keypoint_vio.cpp` under GCC 12.2 with the vendored Eigen 3.4.0 reported no error or warning. No replay was possible, the container having no ROS, `colcon`, `cmake` or system Eigen. On the next SITL flights `vio_delayed_marg.csv` should show the coarse accelerometer bias norm within about 0.1 m/s² and the coarse gyroscope bias norm within about 0.004 rad/s throughout the coarse phase, against 1.14 m/s² in `2026-11-24_18-15-31` and 0.039 rad/s in `2026-11-24_23-01-56`, and the tilt error at 5 s after take-off should stay below about 1°. The scale ratio $R[2, 5]$ of the slow take-off is the outcome to compare with the median of 0.39 of `../context/takeoff_scale_initialisation.md` §3, while the fast take-off, which succeeded with a released bias of 0.01 to 0.13 m/s², should be unchanged.
+8. Change 10, run on 2026-11-25 in the dev container. `-fsyntax-only` of `sqrt_keypoint_vio.cpp` and `logger.cpp` under GCC 12.2 with the vendored Eigen 3.4.0 reported no error or warning, and every added line is within 80 columns. Outstanding on the host, the build and a flight. The flight should write `vio_prior.csv` with an event 0 and 1 row per frame, an event 2 row per marginalisation, one event 3 row at the stationary reset and event 4 and 5 rows at the installs. On a failing slow take-off the blocks carrying the negative `cost_reported` of §14.3 of the context file are the ones to read first.
+9. Change 11, run on 2026-11-25 in the dev container. `-fsyntax-only` of `sqrt_keypoint_vio.cpp`, `logger.cpp` and `vio_config.cpp` under GCC 12.2 with the vendored Eigen 3.4.0 reported no error or warning, and every added line is within 80 columns. Six coarse tests extracted from `test/src/test_vio.cpp` and built against googletest with the header only harness passed, the existing `DelayedMargCoarseScaleTest`, `DelayedMargCoarseStaticTest`, `DelayedMargCoarseDeadlineTest` and `DelayedMargCoarseBiasPriorTest` at the unchanged defaults, and the new `DelayedMargCoarseStepLimitTest` (a 0.1 limit holds the block's change at 0.1 while the reported step and the velocities follow the true scale of 1.6) and `DelayedMargCoarseSpanLimitTest` (a limit of six keyframes holds five spans and still recovers the scale). All seven JSON configuration files parse. Outstanding, the host build and flights. A fast take-off should show the first coarse job about 0.4 to 0.6 s after the release, released steps no larger than 0.1, `coarse_converged` reaching 5 and `coarse_phase` falling to 0 at about 3 s, and no scale step after it beyond the delayed installs. A slow take-off should show a ramp of at most 0.1 per job instead of steps of $\pm 1.3$ to $\pm 1.7$.
 
 ## 6. Decisions
 

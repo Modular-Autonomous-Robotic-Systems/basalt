@@ -652,11 +652,10 @@ SqrtKeypointVioEstimator<Scalar_>::measure(
         mpPosesToUpdate.clear();
         mpPosesToUpdateEpoch.clear();
     }
-    const int64_t oldest = !frame_poses.empty()
-                               ? frame_poses.begin()->first
-                               : (frame_states.empty()
-                                      ? 0
-                                      : frame_states.begin()->first);
+    const int64_t oldest =
+        !frame_poses.empty()
+            ? frame_poses.begin()->first
+            : (frame_states.empty() ? 0 : frame_states.begin()->first);
     mvpLocalMapPoses.erase(mvpLocalMapPoses.begin(),
                            mvpLocalMapPoses.lower_bound(oldest));
     mpLocalMapPairs = 0;
@@ -1068,6 +1067,102 @@ void SqrtKeypointVioEstimator<Scalar_>::logMargNullspace() {
     mpLogger->AddVioMargNullspace(last_state_t_ns, margNs, evMin, evMax,
                                   evNegative, evCondition);
     // mpLogger->PrintVioMargNullspace();
+}
+
+template <class Scalar_>
+void SqrtKeypointVioEstimator<Scalar_>::LogPrior(int event) const {
+    if (!mpLogger->IsEnabled() || !marg_data.is_sqrt) return;
+    const int n = int(marg_data.order.total_size);
+    if (n == 0 || marg_data.H.cols() != n) return;
+
+    // The displacement of every prior state from its linearisation point, as
+    // computeDelta, but skipping the record rather than asserting when a
+    // state is missing.
+    VecX delta = VecX::Zero(n);
+    for (const auto& [id, idx] : marg_data.order.abs_order_map) {
+        if (id == kGravityScaleStateId) {
+            if (!this->mGsState) return;
+            delta.template segment<GRAVITY_SCALE_SIZE>(idx.first) =
+                this->mGsState->GetDelta();
+        } else if (idx.second == POSE_SIZE) {
+            const auto it = frame_poses.find(id);
+            if (it == frame_poses.end() || !it->second.isLinearized()) return;
+            delta.template segment<POSE_SIZE>(idx.first) =
+                it->second.getDelta();
+        } else {
+            const auto it = frame_states.find(id);
+            if (it == frame_states.end() || !it->second.isLinearized()) return;
+            delta.template segment<POSE_VEL_BIAS_SIZE>(idx.first) =
+                it->second.getDelta();
+        }
+    }
+
+    const MatX& J = marg_data.H;
+    const VecX& r = marg_data.b;
+    const VecX Jd = J * delta;
+    const VecX grad = J.transpose() * r;
+    const VecX mean = J.colPivHouseholderQr().solve(-r);
+
+    VioPriorRow row;
+    row.mEvent = event;
+    row.mRows = int(J.rows());
+    row.mCols = n;
+    row.mCostFull = 0.5 * double((Jd + r).squaredNorm());
+    row.mCostConst = 0.5 * double(r.squaredNorm());
+    row.mCostReported = row.mCostFull - row.mCostConst;
+    row.mCostMin = 0.5 * double((J * mean + r).squaredNorm());
+    row.mQuad = 0.5 * double(Jd.squaredNorm());
+    row.mLin = double(delta.dot(grad));
+
+    auto quad = [&](int c, int k) {
+        const VecX Jc = J.middleCols(c, k) * delta.segment(c, k);
+        return 0.5 * double(Jc.squaredNorm());
+    };
+    auto lin = [&](int c, int k) {
+        return double(delta.segment(c, k).dot(grad.segment(c, k)));
+    };
+    for (const auto& [id, idx] : marg_data.order.abs_order_map) {
+        const int c = idx.first;
+        if (id == kGravityScaleStateId) {
+            row.mHasGs = true;
+            row.mGsDelta = delta.template segment<3>(c).template cast<double>();
+            row.mGsMean = mean.template segment<3>(c).template cast<double>();
+            row.mGsQuad = quad(c, GRAVITY_SCALE_SIZE);
+            row.mGsLin = lin(c, GRAVITY_SCALE_SIZE);
+        } else if (idx.second == POSE_SIZE) {
+            row.mPoses++;
+            row.mPoseDpMax = std::max(
+                row.mPoseDpMax, double(delta.template segment<3>(c).norm()));
+            row.mPoseDrotMax =
+                std::max(row.mPoseDrotMax,
+                         double(delta.template segment<3>(c + 3).norm()));
+            row.mPoseMeanDpMax = std::max(
+                row.mPoseMeanDpMax, double(mean.template segment<3>(c).norm()));
+            row.mPoseQuad += quad(c, POSE_SIZE);
+            row.mPoseLin += lin(c, POSE_SIZE);
+        } else {
+            const PoseVelBiasStateWithLin<Scalar>& st = frame_states.at(id);
+            row.mStateNs = id;
+            row.mStateDp = delta.template segment<3>(c).template cast<double>();
+            row.mStateDrot = double(delta.template segment<3>(c + 3).norm());
+            row.mStateDv =
+                delta.template segment<3>(c + 6).template cast<double>();
+            row.mStateDbg = double(delta.template segment<3>(c + 9).norm());
+            row.mStateDba =
+                delta.template segment<3>(c + 12).template cast<double>();
+            row.mStateV = st.getState().vel_w_i.template cast<double>();
+            row.mStateVPrior =
+                (st.getStateLin().vel_w_i + mean.template segment<3>(c + 6))
+                    .template cast<double>();
+            row.mStateBa = st.getState().bias_accel.template cast<double>();
+            row.mStateBaPrior =
+                (st.getStateLin().bias_accel + mean.template segment<3>(c + 12))
+                    .template cast<double>();
+            row.mStateQuad = quad(c, POSE_VEL_BIAS_SIZE);
+            row.mStateLin = lin(c, POSE_VEL_BIAS_SIZE);
+        }
+    }
+    mpLogger->AddVioPrior(last_state_t_ns, row);
 }
 
 template <class Scalar_>
@@ -1614,7 +1709,7 @@ void SqrtKeypointVioEstimator<Scalar_>::marginalize(
         for (auto it = mvpStationaryStates.begin();
              it != mvpStationaryStates.end();) {
             it = frame_states.count(*it) > 0 ? std::next(it)
-                                              : mvpStationaryStates.erase(it);
+                                             : mvpStationaryStates.erase(it);
         }
 
         if (config.vio_marg_lost_landmarks) {
@@ -1678,12 +1773,14 @@ void SqrtKeypointVioEstimator<Scalar_>::marginalize(
 
         if (mpGsActive) {
             RecentrePriorsGS();
+            LogPrior(2);
             dmStep.mOrderNew = marg_order_new;
             UpdateDelayedMarg(std::move(dmStep));
         } else {
             VecX delta;
             computeDelta(marg_data.order, delta);
             marg_data.b -= marg_data.H * delta;
+            LogPrior(2);
         }
 
         if ((config.vio_debug || config.vio_extended_logging) && !mpGsActive) {
@@ -1715,10 +1812,10 @@ void SqrtKeypointVioEstimator<Scalar_>::marginalize(
 
     if (mpGsActive) {
         LogGravityScale(mpGsSwapEvent);
-        const bool elapsed =
-            mpGsStartNs >= 0 && last_state_t_ns - mpGsStartNs >=
-                                    int64_t(config.vio_gs_duration_s * 1e9);
-        if (elapsed || mpGsFoldSettled) FoldGravityScale();
+        const bool elapsed = mpGsDelayedStartNs >= 0 &&
+                             last_state_t_ns - mpGsDelayedStartNs >=
+                                 int64_t(config.vio_gs_duration_s * 1e9);
+        if (elapsed || mpGsFoldPending) FoldGravityScale();
     }
     if (!mpGsActive) mpLocalMapOpen = true;
 
@@ -1865,6 +1962,7 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
         const bool applyGsJump =
             !gsHoldBlock && (gsJumpW2.array() > Scalar(0)).any();
 
+        LogPrior(0);
         int it = 0;
         int it_rejected = 0;
         for (; it <= config.vio_max_iterations && !terminated;) {
@@ -2318,7 +2416,7 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
 
                     // check function and parameter tolerance
                     if ((f_diff > 0 && f_diff < Scalar(1e-6)) ||
-                        step_norminf < Scalar(1e-4)) {
+                        step_norminf < Scalar(config.vio_converge_step)) {
                         converged = true;
                         terminated = true;
                     }
@@ -2354,6 +2452,7 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
             }
         }
 
+        LogPrior(1);
         if (mpGsActive) {
             mpGsJumpCost =
                 Scalar(0.5) * gsJumpW2.dot(gsJump.cwiseProduct(gsJump));
@@ -2720,18 +2819,19 @@ SqrtKeypointVioEstimator<Scalar_>::MakeDelayedJob(bool coarse) const {
         job->mvKeyframes = mpDm->Keyframes();
         job->mvKeyframes.insert(kf_ids.begin(), kf_ids.end());
         job->mScaleVarMax = Scalar(config.vio_gs_dm_coarse_scale_var);
-        // The window's biases, warm started by the stationary period, are the
-        // prior of the coarse optimisation's one bias.
-        const PoseVelBiasState<Scalar>& newest =
-            frame_states.rbegin()->second.getState();
+        job->mMaxKeyframes = config.vio_gs_dm_coarse_max_keyframes;
+        job->mScaleStepMax = Scalar(config.vio_gs_dm_coarse_step_max);
+        // The prior's centre stays fixed for the whole coarse phase, so that
+        // its deviation bounds the total change of the bias rather than the
+        // change per install.
         if (config.vio_gs_dm_coarse_bg_prior_std > 0) {
             const Scalar s = Scalar(config.vio_gs_dm_coarse_bg_prior_std);
-            job->mBgPrior = newest.bias_gyro;
+            job->mBgPrior = mpDmBiasAnchorG;
             job->mBgPriorW = Scalar(1) / (s * s);
         }
         if (config.vio_gs_dm_coarse_ba_prior_std > 0) {
             const Scalar s = Scalar(config.vio_gs_dm_coarse_ba_prior_std);
-            job->mBaPrior = newest.bias_accel;
+            job->mBaPrior = mpDmBiasAnchorA;
             job->mBaPriorW = Scalar(1) / (s * s);
         }
         // A quarter of the frame period, so that the readvance that follows
@@ -2889,13 +2989,20 @@ void SqrtKeypointVioEstimator<Scalar_>::UpdateDelayedMarg(
                 catchup = InstallDelayedJob(*job);
                 installed = 1;
                 mpGsSwapEvent = 5;
+                const bool still = job->mCoarseScaleFree &&
+                                   std::abs(double(job->mCoarseStep)) <=
+                                       config.vio_gs_dm_coarse_converge_step;
+                mpDmCoarseConverged = still ? mpDmCoarseConverged + 1 : 0;
+                LogPrior(4);
             }
         } else {
             catchup = InstallDelayedJob(*job);
             maxPosInc = job->mMaxPosInc;
             installed = 1;
             mpGsSwapEvent = 6;
-            mpLocalMapOpen = true;
+            if (mpGsDelayedStartNs < 0) mpGsDelayedStartNs = last_state_t_ns;
+            if (mpGsFoldAfterReplace) mpGsFoldPending = true;
+            LogPrior(5);
         }
         catchupSeconds = t.elapsed();
         jobSeconds = job->mSeconds;
@@ -2913,16 +3020,20 @@ void SqrtKeypointVioEstimator<Scalar_>::UpdateDelayedMarg(
     }
 
     // The coarse phase ends once the store first holds the delay, counted from
-    // the first moving frame when asked, and a smoothed readvance starts the
-    // delayed phase.
+    // the first moving frame when asked, or once the coarse scale has
+    // converged, and a smoothed readvance starts the delayed phase.
     const int steps = int(mpDm->Steps().size());
     const int64_t coarseEnd =
         config.vio_gs_dm_delay +
         (config.vio_gs_dm_delay_from_motion ? mpDmMotionIndex : 0);
-    if (mpDmCoarse && mpDm->NextIndex() >= coarseEnd &&
+    const bool coarseConverged =
+        config.vio_gs_dm_coarse_converge_count > 0 &&
+        mpDmCoarseConverged >= config.vio_gs_dm_coarse_converge_count;
+    if (mpDmCoarse && (mpDm->NextIndex() >= coarseEnd || coarseConverged) &&
         !mpDmFuture.valid()) {
         mpDmCoarse = false;
         mpDmForceReplace = true;
+        mpGsFoldAfterReplace = coarseConverged;
     }
 
     const GravityScaleStateWithLin<Scalar>& gs = *this->mGsState;
@@ -2954,30 +3065,16 @@ void SqrtKeypointVioEstimator<Scalar_>::UpdateDelayedMarg(
                   Scalar(config.vio_gs_dm_thresh_tilt_deg * M_PI / 180.0)))) {
             mpDmForceReplace = false;
             start(false);
-        } else if (mpDmCoarse && int(mpDm->Keyframes().size()) > 5 &&
+        } else if (mpDmCoarse &&
+                   int(mpDm->Keyframes().size()) >=
+                       config.vio_gs_dm_coarse_min_keyframes &&
                    *mpDm->Keyframes().rbegin() > mpDmLastCoarseKeyframe) {
             // DM-VIO runs its coarse initialiser at every new keyframe once
-            // more than five are known.
+            // more than five are known whereas here the coarse initialiser is
+            // run after the configured number are.
             mpDmLastCoarseKeyframe = *mpDm->Keyframes().rbegin();
             start(true);
         }
-    }
-
-    // Fold test over the last marginalisations of the delayed phase.
-    if (!mpDmCoarse && config.vio_gs_dm_fold_settle_count > 0) {
-        mvpGsFoldEpochs.push_back(this->mGsCorrectionLog->LatestEpoch());
-        while (int(mvpGsFoldEpochs.size()) >
-               config.vio_gs_dm_fold_settle_count + 1) {
-            mvpGsFoldEpochs.pop_front();
-        }
-        mpGsFoldSettled =
-            int(mvpGsFoldEpochs.size()) ==
-                config.vio_gs_dm_fold_settle_count + 1 &&
-            DelayedMargBlockSettled(
-                *this->mGsCorrectionLog, mvpGsFoldEpochs,
-                g.normalized().template cast<double>(),
-                std::log(config.vio_gs_dm_fold_settle_scale),
-                config.vio_gs_dm_fold_settle_tilt_deg * M_PI / 180.0);
     }
 
     mpLogger->AddVioDelayedMarg(
@@ -2996,7 +3093,8 @@ void SqrtKeypointVioEstimator<Scalar_>::UpdateDelayedMarg(
         coarseJob ? double(coarseJob->mCoarseMaxVelInc) : 0.0,
         coarseJob ? coarseJob->mCoarseIterations : 0,
         coarseJob ? int(coarseJob->mCoarseTimedOut) : 0, waitSeconds,
-        int(mpDmMotionIndex), mpGsFoldSettled ? 1 : 0);
+        int(mpDmMotionIndex), coarseJob ? double(coarseJob->mCoarseStep) : 0.0,
+        mpDmCoarseConverged);
 }
 
 // Zero velocity rows w_v v on every stationary state, and zero motion rows
@@ -3059,17 +3157,15 @@ void SqrtKeypointVioEstimator<Scalar_>::StationaryRows(
         const int cb = aom.abs_order_map.at(b).first;
         J.template block<3, 3>(row, ca).diagonal().setConstant(-wp);
         J.template block<3, 3>(row, cb).diagonal().setConstant(wp);
-        r.template segment<3>(row) =
-            wp * (sb.getState().T_w_i.translation() -
-                  sa.getState().T_w_i.translation());
+        r.template segment<3>(row) = wp * (sb.getState().T_w_i.translation() -
+                                           sa.getState().T_w_i.translation());
         row += 3;
         const Mat3 Rat = sa.getStateLin().T_w_i.so3().inverse().matrix();
         J.template block<3, 3>(row, ca + 3) = -wr * Rat;
         J.template block<3, 3>(row, cb + 3) = wr * Rat;
-        r.template segment<3>(row) =
-            wr * (sa.getState().T_w_i.so3().inverse() *
-                  sb.getState().T_w_i.so3())
-                     .log();
+        r.template segment<3>(row) = wr * (sa.getState().T_w_i.so3().inverse() *
+                                           sb.getState().T_w_i.so3())
+                                              .log();
         row += 3;
     }
 }
@@ -3162,9 +3258,8 @@ void SqrtKeypointVioEstimator<Scalar_>::LocalMapRows2(const AbsOrderMap& aom,
         vFactors.reserve(n * (n - 1) / 2);
         for (size_t i = 0; i + 1 < n; ++i) {
             for (size_t j = i + 1; j < n; ++j) {
-                vFactors.push_back(makeLocalMapFactor(vIds[i], vIds[j],
-                                                      vPoses[i], vPoses[j],
-                                                      info));
+                vFactors.push_back(makeLocalMapFactor(
+                    vIds[i], vIds[j], vPoses[i], vPoses[j], info));
             }
         }
     }
@@ -3231,10 +3326,9 @@ void SqrtKeypointVioEstimator<Scalar_>::RelPoseFactorRows(
     const bool gs = mpGsActive && this->mGsState.has_value();
     const Scalar s = gs ? this->mGsState->GetScale() : Scalar(1);
     const Scalar sLin = gs ? this->mGsState->GetScaleLin() : Scalar(1);
-    const int cs =
-        gs ? aom.abs_order_map.at(kGravityScaleStateId).first +
-                 GRAVITY_SCALE_SIZE - 1
-           : -1;
+    const int cs = gs ? aom.abs_order_map.at(kGravityScaleStateId).first +
+                            GRAVITY_SCALE_SIZE - 1
+                      : -1;
 
     for (size_t f = 0; f < vFactors.size(); ++f) {
         const RelPoseFactor& rpf = vFactors[f];
@@ -3244,8 +3338,8 @@ void SqrtKeypointVioEstimator<Scalar_>::RelPoseFactorRows(
 
         Sophus::Matrix6<Scalar> Ji, Jj;
         Sophus::Vector6<Scalar> Js;
-        relPoseErrorGS<Scalar>(Tij, pi.getPoseLin(), pj.getPoseLin(), sLin,
-                               &Ji, &Jj, &Js);
+        relPoseErrorGS<Scalar>(Tij, pi.getPoseLin(), pj.getPoseLin(), sLin, &Ji,
+                               &Jj, &Js);
         const Sophus::Vector6<Scalar> res =
             relPoseErrorGS<Scalar>(Tij, pi.getPose(), pj.getPose(), s);
 
@@ -3285,6 +3379,10 @@ void SqrtKeypointVioEstimator<Scalar_>::ResetPriorToLastState(
     BASALT_ASSERT(
         marg_data.order.abs_order_map.at(kGravityScaleStateId).first == 0);
 
+    const PoseVelBiasState<Scalar>& last = frame_states.at(stateId).getState();
+    mpDmBiasAnchorG = last.bias_gyro;
+    mpDmBiasAnchorA = last.bias_accel;
+
     MatX H = marg_data.H;
     VecX b = marg_data.b;
     MatX HNew;
@@ -3318,6 +3416,8 @@ void SqrtKeypointVioEstimator<Scalar_>::ResetPriorToLastState(
     boundary.mAnchor.Set(*this->mGsState);
     mpDm->Reset(boundary, nextIndex);
     mpDmLastCoarseKeyframe = -1;
+    mpDmCoarseConverged = 0;
+    LogPrior(3);
 }
 
 template <class Scalar_>

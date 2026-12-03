@@ -917,6 +917,48 @@ TEST(VioTestSuite, DelayedMargCoarseStaticTest) {
   EXPECT_LT((job.mCoarseBg - bg).norm(), 1e-4);
 }
 
+// The step limit bounds the block's change, while the reported step and the
+// velocities follow the estimated scale.
+TEST(VioTestSuite, DelayedMargCoarseStepLimitTest) {
+  basalt::Se3Spline<5> spline(int64_t(1e9));
+  spline.genRandomTrajectory(15);
+  const double scale = 1.6;
+
+  basalt::DelayedMargJob<double> job =
+      MakeCoarseTestJob(spline, scale, 0.3, 0.0, Eigen::Vector3d::Zero(),
+                        Eigen::Vector3d::Zero());
+  job.mScaleStepMax = 0.1;
+  job.Coarse();
+
+  EXPECT_TRUE(job.mCoarseScaleFree);
+  EXPECT_NEAR(job.mCoarseStep, std::log(scale), 1e-3);
+  EXPECT_NEAR(job.mCoarseSigma, 0.1, 1e-12);
+  EXPECT_NEAR(job.mGs.GetSigma(), 0.1, 1e-12);
+  const int64_t t = 20 * int64_t(50000000);
+  EXPECT_LT((job.mValues.State(t).getState().vel_w_i -
+             spline.transVelWorld(t) / scale)
+                .norm(),
+            1e-2);
+}
+
+// The keyframe limit holds only the newest spans, which still recover the
+// scale of exact data.
+TEST(VioTestSuite, DelayedMargCoarseSpanLimitTest) {
+  basalt::Se3Spline<5> spline(int64_t(1e9));
+  spline.genRandomTrajectory(15);
+  const double scale = 1.6;
+
+  basalt::DelayedMargJob<double> job =
+      MakeCoarseTestJob(spline, scale, 0.3, 0.0, Eigen::Vector3d::Zero(),
+                        Eigen::Vector3d::Zero());
+  job.mMaxKeyframes = 6;
+  job.Coarse();
+
+  EXPECT_EQ(job.mCoarseSpans, 5);
+  EXPECT_TRUE(job.mCoarseScaleFree);
+  EXPECT_NEAR(job.mCoarseSigma, std::log(scale), 1e-2);
+}
+
 // A job that misses its deadline returns no correction.
 TEST(VioTestSuite, DelayedMargCoarseDeadlineTest) {
   basalt::Se3Spline<5> spline(int64_t(1e9));
@@ -1010,30 +1052,3 @@ TEST(VioTestSuite, DelayedMargCoarseBiasPriorTest) {
   EXPECT_LT((free.mCoarseBg - bg).norm(), 1e-4);
 }
 #endif
-
-// The fold test bounds the cumulative scale and gravity change between the
-// kept epochs and the last.
-TEST(VioTestSuite, DelayedMargBlockSettledTest) {
-  const Eigen::Vector3d up = basalt::constants::g.normalized();
-  const double deg = M_PI / 180.0;
-  const double half = std::log(1.005), two = std::log(1.02);
-
-  basalt::GravityScaleCorrectionLog log;
-  for (int i = 0; i < 2; i++) log.Append(Sophus::SO3d(), 1.0);
-  log.Append(Sophus::SO3d(), 1.01);
-  std::deque<int64_t> epochs = {0, 1, 2, 3};
-  EXPECT_FALSE(
-      basalt::DelayedMargBlockSettled(log, epochs, up, half, 0.1 * deg));
-  EXPECT_TRUE(basalt::DelayedMargBlockSettled(log, epochs, up, two, 0.1 * deg));
-
-  log.Append(Sophus::SO3d::exp(Eigen::Vector3d(0.2 * deg, 0, 0)), 1.0);
-  epochs.push_back(4);
-  EXPECT_FALSE(
-      basalt::DelayedMargBlockSettled(log, epochs, up, two, 0.1 * deg));
-  EXPECT_TRUE(basalt::DelayedMargBlockSettled(log, epochs, up, two, 0.3 * deg));
-
-  log.Append(Sophus::SO3d(), 1.0);
-  epochs = {4, 5};
-  EXPECT_TRUE(
-      basalt::DelayedMargBlockSettled(log, epochs, up, half, 0.1 * deg));
-}

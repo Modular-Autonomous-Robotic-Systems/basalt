@@ -1,12 +1,11 @@
 #pragma once
 
-#include <basalt/linearization/imu_block.hpp>
 #include <basalt/utils/imu_types.h>
 #include <basalt/vi_estimator/marg_helper.h>
 
 #include <Eigen/Sparse>
-
 #include <algorithm>
+#include <basalt/linearization/imu_block.hpp>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -243,23 +242,6 @@ void DelayedMargSetBlock(GravityScaleStateWithLin<Scalar>& gs,
     gs.ApplyInc(inc);
 }
 
-// True when the scale and the gravity direction gDir changed by at most
-// lnScale and tilt radians between every epoch of vEpochs and the last.
-inline bool DelayedMargBlockSettled(const GravityScaleCorrectionLog& log,
-                                    const std::deque<int64_t>& vEpochs,
-                                    const Eigen::Vector3d& gDir,
-                                    double lnScale, double tilt) {
-    for (const int64_t e : vEpochs) {
-        const GravityScaleCorrectionLog::Entry c =
-            log.Between(e, vEpochs.back());
-        if (std::abs(std::log(c.mScale)) > lnScale) return false;
-        const double cosAngle =
-            std::clamp((c.mQ * gDir).dot(gDir), -1.0, 1.0);
-        if (std::acos(cosAngle) > tilt) return false;
-    }
-    return true;
-}
-
 // One per frame inertial factor at zero bias, §2.3.11 Step 1. The deltas are
 // read from the residual at identity states, zero gravity and zero scale,
 // where the rotation row is Log(dR) and its gyroscope bias Jacobian carries
@@ -411,13 +393,17 @@ struct DelayedMargJob {
     std::set<int64_t> mvKeyframes;
     dm::Vec3<Scalar> mInitialDir = dm::Vec3<Scalar>::Zero();
     Scalar mTiltPriorW = 0;
-    // Prior on the one gyroscope and accelerometer bias, the estimate of the
-    // window at the snapshot and its information, zero disabling it.
+    // Prior on the one gyroscope and accelerometer bias, its centre and its
+    // information, zero disabling it.
     dm::Vec3<Scalar> mBgPrior = dm::Vec3<Scalar>::Zero();
     dm::Vec3<Scalar> mBaPrior = dm::Vec3<Scalar>::Zero();
     Scalar mBgPriorW = 0;
     Scalar mBaPriorW = 0;
     Scalar mScaleVarMax = 0;
+    // Most keyframes held, at most kCoarseMaxKeyframes, and the largest log
+    // scale change applied, 0 for no limit.
+    int mMaxKeyframes = kCoarseMaxKeyframes;
+    Scalar mScaleStepMax = 0;
     double mCoarseDeadlineSeconds = 0;
     // Standard deviation of a held keyframe position, §2.3.11 Step 4.
     static constexpr Scalar kCoarsePositionStd = Scalar(0.02);
@@ -440,6 +426,9 @@ struct DelayedMargJob {
     // Angle between the snapshot's and the estimated gravity direction.
     Scalar mCoarseTilt = 0;
     Scalar mCoarseSigma = 0;
+    // Log scale change the optimisation estimated, before mScaleStepMax, 0
+    // when the scale was held.
+    Scalar mCoarseStep = 0;
     dm::Vec3<Scalar> mCoarseBg = dm::Vec3<Scalar>::Zero();
     dm::Vec3<Scalar> mCoarseBa = dm::Vec3<Scalar>::Zero();
     Eigen::aligned_map<int64_t, dm::Vec3<Scalar>> mvCoarseVelInc;
@@ -476,28 +465,33 @@ struct DelayedMargJob {
             Backward(elims);
         }
         if (readvance) Forward(nullptr);
-        mSeconds = std::chrono::duration<double>(
-                       std::chrono::steady_clock::now() - t0)
-                       .count();
+        mSeconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+                .count();
     }
 
     // The coarse IMU initialiser of DM-VIO, CoarseIMUInitOptimizer. The last
-    // kCoarseMaxKeyframes keyframes are held, consecutive keyframes are joined
+    // mMaxKeyframes keyframes are held, consecutive keyframes are joined
     // by the factors of mKfChain extended by the window's, and the gravity
     // direction, the scale applied to the held positions, one gyroscope and
-    // accelerometer bias starting at zero, and the metric velocity of every
-    // keyframe are estimated by Levenberg-Marquardt. The scale is held when
-    // its marginal variance at the solution exceeds mScaleVarMax. The result
-    // is applied to mValues and mGs, §2.3.11.
+    // accelerometer bias starting at its prior's centre, or at zero without a
+    // prior, and the metric velocity of every keyframe are estimated by
+    // Levenberg-Marquardt. The scale is held when its marginal variance at the
+    // solution exceeds mScaleVarMax, and its change is limited to
+    // mScaleStepMax. The result is applied to mValues and mGs, §2.3.11.
     void Coarse() {
         const auto tStart = std::chrono::steady_clock::now();
 
         // The store's keyframe factors, extended by the window's, and the held
         // poses of their keyframes.
+        const int maxSpans =
+            std::clamp(mMaxKeyframes, 2, int(kCoarseMaxKeyframes)) - 1;
         DelayedMargKfChain<Scalar> chain = mKfChain;
         for (const auto& meas : mvWindowImu) {
-            chain.Add(meas, mvKeyframes, kCoarseMaxKeyframes - 1);
+            chain.Add(meas, mvKeyframes, maxSpans);
         }
+        while (int(chain.mvSpans.size()) > maxSpans) chain.mvSpans.pop_front();
+        // Move this outside later
         struct Span {
             const DelayedMargKfSpan<Scalar>* mSp = nullptr;
             dm::SO3<Scalar> mRa, mRb;
@@ -530,6 +524,7 @@ struct DelayedMargJob {
         mCoarseDir = dir0;
         mCoarseTilt = 0;
         mCoarseSigma = sigma0;
+        mCoarseStep = 0;
         mCoarseBg.setZero();
         mCoarseBa.setZero();
         mvCoarseVelInc.clear();
@@ -637,8 +632,7 @@ struct DelayedMargJob {
 
                 // Columns [tilt, scale, bg, ba, ua, ub].
                 J.setZero();
-                J.template block<3, 2>(0, 0) =
-                    -Scalar(0.5) * T * T * RaT * dGd;
+                J.template block<3, 2>(0, 0) = -Scalar(0.5) * T * T * RaT * dGd;
                 J.template block<3, 2>(6, 0) = -T * RaT * dGd;
                 J.template block<3, 1>(0, 2) = s0 * RaT * dpVis;
                 dm::Mat3<Scalar> JlInv;
@@ -656,7 +650,9 @@ struct DelayedMargJob {
                     sp.mL.template triangularView<Eigen::Lower>().solve(J);
                 const Eigen::Matrix<Scalar, 15, 15> Hs = Jw.transpose() * Jw;
                 const Eigen::Matrix<Scalar, 15, 1> bs = Jw.transpose() * rw;
-                const int col[15] = {0, 1, 2, 3, 4, 5, 6, 7, 8,
+                const int col[15] = {0,          1,           2,
+                                     3,          4,           5,
+                                     6,          7,           8,
                                      9 + 3 * ia, 10 + 3 * ia, 11 + 3 * ia,
                                      9 + 3 * ib, 10 + 3 * ib, 11 + 3 * ib};
                 for (int i = 0; i < 15; i++) {
@@ -675,7 +671,7 @@ struct DelayedMargJob {
                     b->template head<2>() += mTiltPriorW * rt;
                 }
             }
-            // Bias priors at the window's estimate, columns 3 to 8.
+            // Bias priors, columns 3 to 8.
             auto biasPrior = [&](int col, Scalar w, const dm::Vec3<Scalar>& r) {
                 if (w <= 0) return;
                 cost += Scalar(0.5) * w * r.squaredNorm();
@@ -724,8 +720,7 @@ struct DelayedMargJob {
                 dm::SpMat<Scalar> Hd = H;
                 dm::VecX<Scalar> bd = b;
                 for (int i = 0; i < n; i++) {
-                    Hd.coeffRef(i, i) +=
-                        lambda * H.coeff(i, i) + Scalar(1e-9);
+                    Hd.coeffRef(i, i) += lambda * H.coeff(i, i) + Scalar(1e-9);
                 }
                 if (!scaleFree) {
                     Hd.prune([](Eigen::Index r, Eigen::Index c, const Scalar&) {
@@ -752,8 +747,7 @@ struct DelayedMargJob {
                 const Scalar costNew = linearise(nullptr, nullptr);
                 if (eta > Scalar(-1) && std::isfinite(double(costNew)) &&
                     costNew < cost) {
-                    const bool converged =
-                        cost - costNew < Scalar(1e-6) * cost;
+                    const bool converged = cost - costNew < Scalar(1e-6) * cost;
                     cost = linearise(&H, &b);
                     lambda = std::max(lambda / Scalar(10), Scalar(1e-7));
                     if (converged) break;
@@ -780,9 +774,9 @@ struct DelayedMargJob {
             Eigen::SimplicialLDLT<dm::SpMat<Scalar>> ldlt(Hv);
             dm::VecX<Scalar> e2 = dm::VecX<Scalar>::Zero(n);
             e2[2] = 1;
-            const Scalar varEta =
-                ldlt.info() == Eigen::Success ? ldlt.solve(e2)[2]
-                                              : Scalar(1e30);
+            const Scalar varEta = ldlt.info() == Eigen::Success
+                                      ? ldlt.solve(e2)[2]
+                                      : Scalar(1e30);
             mCoarseScaleVar = varEta / ((Scalar(1) + eta) * (Scalar(1) + eta));
         }
         mCoarseScaleFree = std::isfinite(double(mCoarseScaleVar)) &&
@@ -793,10 +787,16 @@ struct DelayedMargJob {
         if (mCoarseTimedOut) return;
 
         mCoarseDir = Rg * dir0;
-        mCoarseTilt = std::acos(
-            std::clamp(mCoarseDir.dot(dir0), Scalar(-1), Scalar(1)));
+        mCoarseTilt =
+            std::acos(std::clamp(mCoarseDir.dot(dir0), Scalar(-1), Scalar(1)));
+        // The velocities follow the estimated scale, only the block's change
+        // is limited.
         const Scalar s = s0 * (Scalar(1) + eta);
-        mCoarseSigma = std::log(s);
+        mCoarseStep = std::log(s) - sigma0;
+        mCoarseSigma = mScaleStepMax > 0
+                           ? sigma0 + std::clamp(mCoarseStep, -mScaleStepMax,
+                                                 mScaleStepMax)
+                           : std::log(s);
         mCoarseBg = bg;
         mCoarseBa = ba;
 
@@ -884,8 +884,7 @@ struct DelayedMargJob {
     // through the eliminated rows, §2.3.6.
     void Backward(const std::vector<Elim>& elims) {
         // Increments from the current values, known at the window and block.
-        Eigen::aligned_map<int64_t, std::pair<dm::Vec15<Scalar>, uint32_t>>
-            inc;
+        Eigen::aligned_map<int64_t, std::pair<dm::Vec15<Scalar>, uint32_t>> inc;
         constexpr uint32_t kAll = (1u << POSE_VEL_BIAS_SIZE) - 1;
         for (const auto& [id, idx] : mvSteps.back()->mOrderNew.abs_order_map) {
             if (id == kGravityScaleStateId) continue;
@@ -927,8 +926,9 @@ struct DelayedMargJob {
                 if (t < 0 || t >= e.mJ.rows()) continue;
                 Scalar s = e.mR[t] + e.mJ.row(t).tail(n).dot(xKeep);
                 if (k + 1 < m) {
-                    s += e.mJ.row(t).segment(k + 1, m - k - 1).dot(
-                        xMarg.segment(k + 1, m - k - 1));
+                    s += e.mJ.row(t)
+                             .segment(k + 1, m - k - 1)
+                             .dot(xMarg.segment(k + 1, m - k - 1));
                 }
                 xMarg[k] = -s / e.mJ(t, k);
             }
@@ -998,18 +998,17 @@ struct DelayedMargJob {
         gsPrior.Reanchor(prior.mAnchor.mDir, prior.mAnchor.mBasis,
                          prior.mAnchor.mSigma);
         Q2Jp.topLeftCorner(pr, pc) = prior.mH;
-        Q2r.head(pr) =
-            prior.mB +
-            prior.mH * values.Delta(prior.mOrder, gsPrior.GetDelta());
+        Q2r.head(pr) = prior.mB + prior.mH * values.Delta(prior.mOrder,
+                                                          gsPrior.GetDelta());
 
         if (vr > 0) {
             dm::MatX<Scalar> J = step.mVisJ;
             if (step.mEpoch != epoch) {
                 const GravityScaleCorrectionLog::Entry c =
                     log->Between(step.mEpoch, epoch);
-                DelayedMargTransformColumns(
-                    J, step.mOrder, c.mQ.template cast<Scalar>(),
-                    Scalar(c.mScale));
+                DelayedMargTransformColumns(J, step.mOrder,
+                                            c.mQ.template cast<Scalar>(),
+                                            Scalar(c.mScale));
             }
             Q2Jp.middleRows(pr, vr) = J;
             Q2r.segment(pr, vr) =
@@ -1046,8 +1045,8 @@ struct DelayedMargJob {
         prior.mAnchor.mDir = gsImu.mDirLin;
         prior.mAnchor.mBasis = gsImu.mBasisLin;
         prior.mAnchor.mSigma = gsImu.mSigmaLin;
-        prior.mB = b_new - prior.mH * values.Delta(step.mOrderNew,
-                                                    gsImu.GetDelta());
+        prior.mB =
+            b_new - prior.mH * values.Delta(step.mOrderNew, gsImu.GetDelta());
     }
 };
 
@@ -1055,7 +1054,7 @@ struct DelayedMargJob {
 // §3.2.
 template <class Scalar_>
 class DelayedMarginalisation {
-   public:
+public:
     using Scalar = Scalar_;
 
     explicit DelayedMarginalisation(int delay) : mpDelay(delay) {}
@@ -1113,8 +1112,7 @@ class DelayedMarginalisation {
         lin.T_w_i = ps.getPoseLin();
         delta.template head<POSE_SIZE>() = ps.getDelta();
         PoseVelBiasStateWithLin<Scalar> st(id, lin.T_w_i, lin.vel_w_i,
-                                           lin.bias_gyro, lin.bias_accel,
-                                           true);
+                                           lin.bias_gyro, lin.bias_accel, true);
         st.applyInc(delta);
         DelayedMargRecord<Scalar>& rec = mpValues.mvRecords[id];
         rec.mState = st;
@@ -1137,14 +1135,12 @@ class DelayedMarginalisation {
     // the scale free inertial rows when boundaryImu is set. From the step at
     // keepFromIndex on, the store keeps one step more than the delay, so
     // that it holds the last stationary step and the delay's moving steps.
-    int AdvanceBoundary(const GravityScaleStateWithLin<Scalar>& gs,
-                        const dm::Vec3<Scalar>& g,
-                        const dm::Vec3<Scalar>& gyroW,
-                        const dm::Vec3<Scalar>& accelW,
-                        const GravityScaleCorrectionLog* log, int64_t epoch,
-                        bool boundaryImu, Scalar scaleFreeTol,
-                        int64_t keepFromIndex =
-                            std::numeric_limits<int64_t>::max()) {
+    int AdvanceBoundary(
+        const GravityScaleStateWithLin<Scalar>& gs, const dm::Vec3<Scalar>& g,
+        const dm::Vec3<Scalar>& gyroW, const dm::Vec3<Scalar>& accelW,
+        const GravityScaleCorrectionLog* log, int64_t epoch, bool boundaryImu,
+        Scalar scaleFreeTol,
+        int64_t keepFromIndex = std::numeric_limits<int64_t>::max()) {
         int advanced = 0;
         while (int(mvpSteps.size()) >
                mpDelay + (mvpSteps.front()->mIndex >= keepFromIndex ? 1 : 0)) {
@@ -1160,10 +1156,11 @@ class DelayedMarginalisation {
                 scaleFreeTol, mpBoundary, nullptr);
 
             mvpSteps.pop_front();
-            while (!mpKfChain.mvSpans.empty() &&
-                   mpValues.mvRecords.count(mpKfChain.mvSpans.front().mA) > 0 &&
-                   mpValues.mvRecords.at(mpKfChain.mvSpans.front().mA)
-                           .mLastStep <= step->mIndex) {
+            while (
+                !mpKfChain.mvSpans.empty() &&
+                mpValues.mvRecords.count(mpKfChain.mvSpans.front().mA) > 0 &&
+                mpValues.mvRecords.at(mpKfChain.mvSpans.front().mA).mLastStep <=
+                    step->mIndex) {
                 mpKfChain.mvSpans.pop_front();
             }
             for (auto it = mpValues.mvRecords.begin();
@@ -1200,7 +1197,7 @@ class DelayedMarginalisation {
         return out;
     }
 
-   private:
+private:
     int mpDelay;
     bool mpBoundarySet = false;
     int64_t mpNextIndex = 0;

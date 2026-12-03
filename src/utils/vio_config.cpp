@@ -72,6 +72,7 @@ VioConfig::VioConfig() {
   //  vio_outlier_threshold = 3.0;
   //  vio_filter_iteration = 4;
   vio_max_iterations = 7;
+  vio_converge_step = 1e-4;
 
   vio_enforce_realtime = false;
 
@@ -118,9 +119,11 @@ VioConfig::VioConfig() {
   vio_gs_dm_delay_from_motion = false;
   vio_gs_dm_coarse_bg_prior_std = 0.0;
   vio_gs_dm_coarse_ba_prior_std = 0.0;
-  vio_gs_dm_fold_settle_scale = 1.005;
-  vio_gs_dm_fold_settle_tilt_deg = 0.1;
-  vio_gs_dm_fold_settle_count = 0;
+  vio_gs_dm_coarse_min_keyframes = 6;
+  vio_gs_dm_coarse_max_keyframes = 100;
+  vio_gs_dm_coarse_step_max = 0.0;
+  vio_gs_dm_coarse_converge_step = 0.0;
+  vio_gs_dm_coarse_converge_count = 0;
   vio_gravity_prior_std_deg = 0.0;
 
   vio_marg_lost_landmarks = true;
@@ -224,6 +227,7 @@ void serialize(Archive& ar, basalt::VioConfig& config) {
   ar(CEREAL_NVP(config.vio_debug));
   ar(CEREAL_NVP(config.vio_extended_logging));
   ar(CEREAL_NVP(config.vio_max_iterations));
+  ar(CEREAL_NVP(config.vio_converge_step));
   //  ar(CEREAL_NVP(config.vio_outlier_threshold));
   //  ar(CEREAL_NVP(config.vio_filter_iteration));
 
@@ -273,9 +277,11 @@ void serialize(Archive& ar, basalt::VioConfig& config) {
   ar(CEREAL_NVP(config.vio_gs_dm_delay_from_motion));
   ar(CEREAL_NVP(config.vio_gs_dm_coarse_bg_prior_std));
   ar(CEREAL_NVP(config.vio_gs_dm_coarse_ba_prior_std));
-  ar(CEREAL_NVP(config.vio_gs_dm_fold_settle_scale));
-  ar(CEREAL_NVP(config.vio_gs_dm_fold_settle_tilt_deg));
-  ar(CEREAL_NVP(config.vio_gs_dm_fold_settle_count));
+  ar(CEREAL_NVP(config.vio_gs_dm_coarse_min_keyframes));
+  ar(CEREAL_NVP(config.vio_gs_dm_coarse_max_keyframes));
+  ar(CEREAL_NVP(config.vio_gs_dm_coarse_step_max));
+  ar(CEREAL_NVP(config.vio_gs_dm_coarse_converge_step));
+  ar(CEREAL_NVP(config.vio_gs_dm_coarse_converge_count));
   ar(CEREAL_NVP(config.vio_gs_visual_prior_inertial));
   ar(CEREAL_NVP(config.vio_gs_visual_prior_scale_tol));
   ar(CEREAL_NVP(config.vio_gs_jump_sigma_rw));
