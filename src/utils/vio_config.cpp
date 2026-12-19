@@ -152,6 +152,7 @@ VioConfig::VioConfig() {
   mapper_use_lm = false;
   mapper_lm_lambda_min = 1e-32;
   mapper_lm_lambda_max = 1e2;
+  mapper_max_step = 0.0;
 
   local_mapper_max_local_map_size = 30;
   local_mapper_min_local_map_size = 8;
@@ -161,6 +162,11 @@ VioConfig::VioConfig() {
   local_mapper_max_cull_per_pass = 2;
   local_mapper_opt_iterations = 5;
   local_mapper_filter_outlier_threshold = 3.0;
+  local_mapper_max_threads = 0;
+  local_mapper_max_span_s = 0.0;
+  local_mapper_match_neighbours = 5;
+  local_mapper_scale_settle_thresh = 0.0;
+  local_mapper_scale_settle_count = 3;
 }
 
 void VioConfig::save(const std::string& filename) {
@@ -317,6 +323,7 @@ void serialize(Archive& ar, basalt::VioConfig& config) {
   ar(CEREAL_NVP(config.mapper_use_lm));
   ar(CEREAL_NVP(config.mapper_lm_lambda_min));
   ar(CEREAL_NVP(config.mapper_lm_lambda_max));
+  ar(CEREAL_NVP(config.mapper_max_step));
 
   ar(CEREAL_NVP(config.local_mapper_max_local_map_size));
   ar(CEREAL_NVP(config.local_mapper_min_local_map_size));
@@ -326,5 +333,10 @@ void serialize(Archive& ar, basalt::VioConfig& config) {
   ar(CEREAL_NVP(config.local_mapper_max_cull_per_pass));
   ar(CEREAL_NVP(config.local_mapper_opt_iterations));
   ar(CEREAL_NVP(config.local_mapper_filter_outlier_threshold));
+  ar(CEREAL_NVP(config.local_mapper_max_threads));
+  ar(CEREAL_NVP(config.local_mapper_max_span_s));
+  ar(CEREAL_NVP(config.local_mapper_match_neighbours));
+  ar(CEREAL_NVP(config.local_mapper_scale_settle_thresh));
+  ar(CEREAL_NVP(config.local_mapper_scale_settle_count));
 }
 }  // namespace cereal

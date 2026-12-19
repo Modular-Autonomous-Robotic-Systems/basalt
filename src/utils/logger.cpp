@@ -600,6 +600,20 @@ Logger::Logger(const std::string& outputDirectory, bool consoleEnabled)
              {{"t_ns", "ns"}, {"lm_before", "count"}, {"lm_after", "count"},
               {"min_obs", "count"}, {"thresh", "f"}});
 
+    Register("map_scale_settle", "[Local Mapper][scale-settle]",
+             {{"t_ns", "ns"}, {"epoch", "count"}, {"step", "f"},
+              {"run", "count"}, {"settled", "count"}, {"reason", "count"}});
+
+    Register("map_kf_pose", "[Local Mapper][kf-pose]",
+             {{"t_ns", "ns"}, {"kf_t_ns", "ns"}, {"p_0", "f"}, {"p_1", "f"},
+              {"p_2", "f"}, {"q_0", "f"}, {"q_1", "f"}, {"q_2", "f"},
+              {"q_3", "f"}, {"epoch", "count"}, {"level", "count"}});
+
+    Register("map_levels", "[Local Mapper][levels]",
+             {{"t_ns", "ns"}, {"active_kfs", "count"}, {"constant_kfs", "count"},
+              {"global_kfs", "count"}, {"active_lms", "count"},
+              {"constant_lms", "count"}});
+
     Register("map_publish", "[Local Mapper][publish]",
              {{"t_ns", "ns"}, {"points", "count"}, {"keyframes", "count"},
               {"lmdb_landmarks", "count"}, {"host_kfs", "count"}});
@@ -1587,6 +1601,54 @@ void Logger::AddMapFilter(int64_t tNs, int lmBefore, int lmAfter, int minObs,
 }
 
 void Logger::PrintMapFilter() { Emit("map_filter"); }
+
+void Logger::AddMapScaleSettle(int64_t tNs, int64_t epoch, double step,
+                               int run, bool settled, int reason) {
+    if (!mpEnabled) return;
+    AggregateStats& s = mpAggregates.at("map_scale_settle");
+    s.add_int("t_ns", tNs);
+    s.add("epoch", double(epoch));
+    s.add("step", step);
+    s.add("run", double(run));
+    s.add("settled", settled ? 1.0 : 0.0);
+    s.add("reason", double(reason));
+    s.CommitRow();
+}
+
+void Logger::PrintMapScaleSettle() { Emit("map_scale_settle"); }
+
+void Logger::AddMapKfPose(int64_t tNs, int64_t kfTNs, const Sophus::SE3d& T,
+                          int64_t epoch, int level) {
+    if (!mpEnabled) return;
+    AggregateStats& s = mpAggregates.at("map_kf_pose");
+    s.add_int("t_ns", tNs);
+    s.add_int("kf_t_ns", kfTNs);
+    const Eigen::Vector3d p = T.translation();
+    const Eigen::Quaterniond q = T.unit_quaternion();
+    s.add("p_0", p.x());
+    s.add("p_1", p.y());
+    s.add("p_2", p.z());
+    s.add("q_0", q.x());
+    s.add("q_1", q.y());
+    s.add("q_2", q.z());
+    s.add("q_3", q.w());
+    s.add("epoch", double(epoch));
+    s.add("level", double(level));
+    s.CommitRow();
+}
+
+void Logger::AddMapLevels(int64_t tNs, int activeKfs, int constantKfs,
+                          int globalKfs, int activeLms, int constantLms) {
+    if (!mpEnabled) return;
+    AggregateStats& s = mpAggregates.at("map_levels");
+    s.add_int("t_ns", tNs);
+    s.add("active_kfs", double(activeKfs));
+    s.add("constant_kfs", double(constantKfs));
+    s.add("global_kfs", double(globalKfs));
+    s.add("active_lms", double(activeLms));
+    s.add("constant_lms", double(constantLms));
+    s.CommitRow();
+}
 
 void Logger::AddMapPublish(int64_t tNs, int points, int keyframes,
                            int lmdbLandmarks, int hostKfs) {

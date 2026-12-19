@@ -45,13 +45,11 @@ namespace basalt {
 
 NfrMapper::NfrMapper(const Calibration<double>& calib, const VioConfig& config,
                      const Logger::Ptr& logger)
-    : config(config),
+    : MapperBase<double>(config, logger),
       lambda(config.mapper_lm_lambda_min),
       min_lambda(config.mapper_lm_lambda_min),
       max_lambda(config.mapper_lm_lambda_max),
-      lambda_vee(2),
-      mpVioDebugMode(config.vio_debug),
-      mpLogger(logger ? logger : Logger::Disabled()) {
+      lambda_vee(2) {
     this->calib = calib;
     this->obs_std_dev = config.mapper_obs_std_dev;
     this->huber_thresh = config.mapper_obs_huber_thresh;
@@ -326,7 +324,12 @@ void NfrMapper::optimize(int num_iterations, int opt_pass) {
                     Hdiag_lambda[i] = std::max(Hdiag_lambda[i], min_lambda);
 
                 const Eigen::VectorXd inc = lopt.accum.solve(&Hdiag_lambda);
-                if (!inc.allFinite()) {
+                // A step longer than the bound is rejected as a failed one,
+                // a trust region on the map's motion in one solve.
+                const bool tooLong = config.mapper_max_step > 0 &&
+                                     inc.array().abs().maxCoeff() >
+                                         config.mapper_max_step;
+                if (!inc.allFinite() || tooLong) {
                     lambda = std::min(max_lambda, lambda_vee * lambda);
                     lambda_vee *= 2;
                     max_iter--;
@@ -475,125 +478,6 @@ void NfrMapper::computeRollPitch(double& roll_pitch_error) {
 
         roll_pitch_error += res.transpose() * rpf.cov_inv * res;
     }
-}
-
-void NfrMapper::detect_timestamp_keypoints(int64_t frame_id,
-                                           OpticalFlowInput::Ptr data) {
-    for (size_t i = 0; i < data->img_data.size(); i++) {
-        TimeCamId tcid(frame_id, i);
-        KeypointsData& kd = feature_corners[tcid];
-
-        if (!data->img_data[i].img.get()) continue;
-
-        const Image<const uint16_t> img =
-            data->img_data[i].img->Reinterpret<const uint16_t>();
-
-        detectKeypointsMapping(img, kd, config.mapper_detection_num_points);
-        computeAngles(img, kd, true);
-        computeDescriptors(img, kd);
-
-        std::vector<bool> success;
-        calib.intrinsics[tcid.cam_id].unproject(kd.corners, kd.corners_3d,
-                                                success);
-
-        hash_bow_database->compute_bow(kd.corner_descriptors, kd.hashes,
-                                       kd.bow_vector);
-
-        hash_bow_database->add_to_database(tcid, kd.bow_vector);
-
-        // std::cout << "bow " << kd.bow_vector.size() << " desc
-        // "
-        //          << kd.corner_descriptors.size() <<
-        //          std::endl;
-    }
-}
-
-void NfrMapper::detect_keypoints() {
-    std::vector<int64_t> keys;
-    for (const auto& kv : img_data) {
-        if (frame_poses.count(kv.first) > 0) {
-            keys.emplace_back(kv.first);
-        }
-    }
-
-    auto t1 = std::chrono::high_resolution_clock::now();
-
-    // parallelisation removed due to crash because of invalid update of
-    // `HashBowStl::inverted_index` from two threads
-    for (size_t j = 0; j != keys.size(); ++j) {
-        auto kv = img_data.find(keys[j]);
-        if (kv->second.get()) {
-            detect_timestamp_keypoints(kv->first, kv->second);
-        }
-    }
-
-    auto t2 = std::chrono::high_resolution_clock::now();
-
-    auto elapsed1 =
-        std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1);
-
-    int cornersTotal = 0;
-    int64_t detectTNs = 0;
-    for (const int64_t key : keys) {
-        if (key > detectTNs) detectTNs = key;
-        for (size_t cam = 0; cam < calib.intrinsics.size(); cam++) {
-            const auto it = feature_corners.find(TimeCamId(key, cam));
-            if (it != feature_corners.end())
-                cornersTotal += int(it->second.corners.size());
-        }
-    }
-
-    mpLogger->AddMapperDetect(detectTNs, int(keys.size()),
-                             elapsed1.count() * 1e-6, cornersTotal);
-    // mpLogger->PrintMapperDetect();
-}
-
-void NfrMapper::match_stereo() {
-    // Pose of camera 1 (right) w.r.t camera 0 (left)
-    const Sophus::SE3d T_0_1 = calib.T_i_c[0].inverse() * calib.T_i_c[1];
-
-    // Essential matrix
-    Eigen::Matrix4d E;
-    computeEssential(T_0_1, E);
-
-    int64_t stereoTNs = 0;
-    for (const auto& kv : img_data)
-        if (kv.first > stereoTNs) stereoTNs = kv.first;
-
-    int num_matches = 0;
-    int num_inliers = 0;
-
-    for (const auto& kv : img_data) {
-        const TimeCamId tcid1(kv.first, 0), tcid2(kv.first, 1);
-
-        MatchData md;
-        md.T_i_j = T_0_1;
-
-        // TODO The following statements assume that the keypoints are present
-        // in feature_corners. Ensure that the following processing only occurs
-        // when the keypoint data is valid.
-        const KeypointsData& kd1 = feature_corners[tcid1];
-        const KeypointsData& kd2 = feature_corners[tcid2];
-
-        matchDescriptors(kd1.corner_descriptors, kd2.corner_descriptors,
-                         md.matches, config.mapper_max_hamming_distance,
-                         config.mapper_second_best_test_ratio);
-
-        num_matches += md.matches.size();
-
-        findInliersEssential(kd1, kd2, E, 1e-3, md);
-
-        if (md.inliers.size() > 16) {
-            num_inliers += md.inliers.size();
-            feature_matches[std::make_pair(tcid1, tcid2)] =
-                std::allocate_shared<MatchData>(
-                    Eigen::aligned_allocator<MatchData>{}, md);
-        }
-    }
-
-    mpLogger->AddMapperStereo(stereoTNs, int(img_data.size()), num_matches,
-                             num_inliers);
-    // mpLogger->PrintMapperStereo();
 }
 
 void NfrMapper::match_all() {

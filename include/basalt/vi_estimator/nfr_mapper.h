@@ -36,6 +36,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <basalt/utils/common_types.h>
 #include <basalt/utils/nfr.h>
+#include <basalt/vi_estimator/mapper_base.h>
 #include <basalt/vi_estimator/sc_ba_base.h>
 #include <basalt/vi_estimator/vio_estimator.h>
 #include <tbb/concurrent_unordered_map.h>
@@ -55,7 +56,8 @@ class HashBowBase;
 template <size_t N>
 class HashBow;
 
-class NfrMapper : public ScBundleAdjustmentBase<double> {
+class NfrMapper : public ScBundleAdjustmentBase<double>,
+                  public MapperBase<double> {
 public:
     using Scalar = double;
 
@@ -171,6 +173,9 @@ public:
     NfrMapper(const basalt::Calibration<double>& calib,
               const VioConfig& config, const Logger::Ptr& logger = nullptr);
 
+    BundleAdjustmentBase<double>& Ba() override { return *this; }
+    const BundleAdjustmentBase<double>& Ba() const override { return *this; }
+
     void addMargData(basalt::MargData::Ptr& data);
 
     void processMargData(basalt::MargData& m);
@@ -185,14 +190,6 @@ public:
 
     void computeRollPitch(double& roll_pitch_error);
 
-    void detect_keypoints();
-
-    void detect_timestamp_keypoints(int64_t frame_id,
-                                    OpticalFlowInput::Ptr data);
-
-    // Feature matching and inlier filtering for stereo pairs with known pose
-    void match_stereo();
-
     void match_all();
 
     void build_tracks();
@@ -204,25 +201,6 @@ public:
     Eigen::aligned_vector<RollPitchFactor> roll_pitch_factors;
     Eigen::aligned_vector<RelPoseFactor> rel_pose_factors;
 
-    std::unordered_map<int64_t, OpticalFlowInput::Ptr> img_data;
-
-    Corners feature_corners;
-
-    Matches feature_matches;
-
-    FeatureTracks feature_tracks;
-
-    // Base-pointer to allow LocalMapper to swap in a HashBowStl<256> instance
-    // for single-threaded incremental mapping. NfrMapper's constructor still
-    // assigns a HashBow<256> (TBB-backed) by default to preserve the offline
-    // mapper's concurrent-insertion semantics.
-    std::shared_ptr<HashBowBase<256>> hash_bow_database;
-
-    VioConfig config;
-
     double lambda, min_lambda, max_lambda, lambda_vee;
-
-    bool mpVioDebugMode;
-    Logger::Ptr mpLogger;
 };
 }  // namespace basalt

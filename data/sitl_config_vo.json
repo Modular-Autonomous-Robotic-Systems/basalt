@@ -96,6 +96,7 @@
         "config.mapper_use_lm": true,
         "config.mapper_lm_lambda_min": 1e-32,
         "config.mapper_lm_lambda_max": 1e3,
+        "config.mapper_max_step": 0.0,
 
         "config.local_mapper_max_local_map_size": 30,
         "config.local_mapper_min_local_map_size": 4,
@@ -104,6 +105,11 @@
         "config.local_mapper_min_observed_for_cull": 30,
         "config.local_mapper_max_cull_per_pass": 2,
         "config.local_mapper_opt_iterations": 5,
-        "config.local_mapper_filter_outlier_threshold": 3.0
+        "config.local_mapper_filter_outlier_threshold": 3.0,
+        "config.local_mapper_max_threads": 0,
+        "config.local_mapper_max_span_s": 0.0,
+        "config.local_mapper_match_neighbours": 5,
+        "config.local_mapper_scale_settle_thresh": 0.0,
+        "config.local_mapper_scale_settle_count": 3
     }
 }

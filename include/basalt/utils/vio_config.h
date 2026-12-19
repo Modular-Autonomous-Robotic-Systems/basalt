@@ -231,6 +231,9 @@ struct VioConfig {
     bool mapper_use_lm;
     double mapper_lm_lambda_min;
     double mapper_lm_lambda_max;
+    // Largest component of a pose increment the mapper's Levenberg-Marquardt
+    // step may apply, metres or radians, 0 for no bound.
+    double mapper_max_step;
 
     size_t local_mapper_max_local_map_size;
     size_t local_mapper_min_local_map_size;
@@ -240,6 +243,18 @@ struct VioConfig {
     size_t local_mapper_max_cull_per_pass;
     int local_mapper_opt_iterations;
     double local_mapper_filter_outlier_threshold;
+    // Threads of the mapper's TBB arena, 0 for the global pool.
+    int local_mapper_max_threads;
+    // Largest span in seconds of the local map, 0 for no bound.
+    double local_mapper_max_span_s;
+    // Temporal neighbours every new keyframe is matched against.
+    int local_mapper_match_neighbours;
+    // Largest absolute log scale step of the gravity and scale log that counts
+    // towards settling, 0 settles at once. Until the scale settles the mapper
+    // keeps every keyframe and culls only beyond its capacity.
+    double local_mapper_scale_settle_thresh;
+    // Consecutive scale steps below the threshold that settle the scale.
+    int local_mapper_scale_settle_count;
 };
 
 }  // namespace basalt

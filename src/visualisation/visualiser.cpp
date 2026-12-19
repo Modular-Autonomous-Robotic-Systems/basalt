@@ -330,18 +330,29 @@ void SlamVisualiser::DrawScene(pangolin::View& view) {
         pangolin::glDrawPoints(vio->points);
     }
 
-    // ── 4. Local map: distinct marker (orange, larger) + amber KF frusta ─
+    // ── 4. Map levels: global green, constant and active red ──────────
     if (lm) {
-        if (*mpShowLocalMapPoints) {
-            glPointSize(2);
-            glColor3ubv(local_map_point_color);
-            pangolin::glDrawPoints(lm->points);
-        }
-        if (*mpShowLocalMapKfs)
-            for (const auto& kf : lm->keyframes)
+        auto drawKfs = [&](const Eigen::aligned_vector<Sophus::SE3d>& vKfs,
+                           const uint8_t* color) {
+            for (const auto& kf : vKfs)
                 for (size_t i = 0; i < mpCalib.T_i_c.size(); i++)
                     render_camera((kf * mpCalib.T_i_c[i]).matrix(), 2.0f,
-                                  local_map_kf_color, 0.1f);
+                                  color, 0.1f);
+        };
+        if (*mpShowLocalMapPoints) {
+            glPointSize(2);
+            glColor3ubv(map_global_point_color);
+            pangolin::glDrawPoints(lm->global_points);
+            glColor3ubv(map_constant_point_color);
+            pangolin::glDrawPoints(lm->constant_points);
+            glColor3ubv(map_active_point_color);
+            pangolin::glDrawPoints(lm->active_points);
+        }
+        if (*mpShowLocalMapKfs) {
+            drawKfs(lm->global_keyframes, map_global_kf_color);
+            drawKfs(lm->constant_keyframes, map_constant_kf_color);
+            drawKfs(lm->active_keyframes, map_active_kf_color);
+        }
     }
 
     pangolin::glDrawAxis(Sophus::SE3d().matrix(), 1.0);  // world origin triad

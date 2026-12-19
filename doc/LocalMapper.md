@@ -1842,6 +1842,34 @@ Each sub-section in this section is to be committed together. Thus, we will impl
 - [ ] Integration tests are to be implemented at `test/src/test_local_mapper.cpp`. This file will be used to create an executable in `test/CMakeLists.txt`that performs all unit tests related to the local mapper in a sequence and computes a test success rate value and logs a list of failed tests if any.
 ---
 
+## 13. Mapper Base and the Visual Inertial Local Mapper
+
+Added 2026-11-23 by `plans/local_mapper_vislam.md`, which holds the derivations and the complete code.
+
+### 13.1 Class structure
+
+The keyframe driven pipeline of §6 and §7 now lives in `MapperBase<Scalar_>` (`include/basalt/vi_estimator/mapper_base.h`), instantiated for `double` only. It holds the front end (`detect_keypoints`, `match_stereo`, `MatchLocal`), track building (`BuildTracksLocal`, formerly `LocalMapper::build_tracks`), landmark setup (`SetupLocalLandmarks`, formerly `LocalMapper::setup_opt`), culling and rehosting, the lifecycle and the `MapLocally` loop. It derives from no bundle adjustment class and reaches the map through the pure virtual `Ba()`, which each mapper implements as `return *this`. Keyframes are looked up through `HasKeyframe`, `KeyframePose`, `KeyframeIds`, `NumKeyframes` and `LatestKeyframeTNs`, which search both `frame_poses` and `frame_states`. Six virtual steps carry what differs between mappers, namely `AddKeyframeState`, `IngestAuxiliaryInputs`, `IsCullable`, `RemoveKeyframeState`, `OptimiseMap` and `ApplyGravityScaleCorrection`.
+
+`NfrMapper` derives from `ScBundleAdjustmentBase<double>` and `MapperBase<double>`, and keeps its offline algorithm, `match_all`, `build_tracks`, `setup_opt`, `optimize` and the factor extraction. `LocalMapper` derives from `NfrMapper` and implements the steps with today's behaviour. `LocalMapperVI` (`include/basalt/vi_estimator/local_mapper_vi.h`) derives from `SqrtBundleAdjustmentBase<double>` and `MapperBase<double>`.
+
+### 13.4 Dense keyframes until the scale settles
+
+The estimator's scale moves in large steps during its gravity and scale period, and a dense map of short inertial intervals constrains it best. Once the scale is fixed, the same density only shortens the map's horizon and lengthens its cycle. `MapperBase::UpdateScaleSettled` therefore reads the gravity and scale log up to each keyframe's epoch and counts the epochs whose scale changed. The scale has settled once `local_mapper_scale_settle_count` consecutive such steps each have an absolute log scale below `local_mapper_scale_settle_thresh`, or when two consecutive keyframes carry the same nonzero epoch, which happens only after the period has ended because the estimator appends an epoch at every solve of the period. The state latches.
+
+Until it settles, `MapperBase::SelectKeyframesToCull` skips its redundancy criterion, so only the capacity and span rules remove keyframes. Afterwards the redundancy culling applies. `LocalMapperVI::AcceptKeyframe` applies `local_mapper_vi_kf_min_interval_s` from the first keyframe. Note, 2026-11-28. The spacing previously waited for the settled scale too, which let the take-off keyframes arrive at the window's rate of one per 0.16 s and batch up to 22 keyframes on an edge core (`plans/vio_vislam_architecture.md` Change F13). Without a log, or with the threshold at 0, the scale is settled at the first keyframe and the mapper behaves as before. `map_scale_settle.csv` logs every counted step and the settle. The threshold 0.001 of `data/sitl_config_vo.json` latches 0.27 s after the first delayed marginalisation of the replay `2026-11-24_15-26-11`, after the step of $-0.044$ at that install, as `plans/vio_abs_pose_fix.md` §5 derives.
+
+### 13.7 The span bound, the thread arena and the matching window
+
+`MapperBase::SelectKeyframesToCull` culls the oldest keyframes while the map spans more than `local_mapper_max_span_s` and holds more than `local_mapper_min_local_map_size`, after its redundancy and capacity rules. The mapping thread runs inside a `tbb::task_arena` of `local_mapper_max_threads` threads, 0 for the global pool. `MatchLocal` matches every new keyframe against its `local_mapper_match_neighbours` newest keyframes, with `mapper_num_frames_to_match` 0 turning the bag of words retrieval off. Note, 2026-11-28. The neighbour count was the constant 5 before the key was added.
+
+### 13.8 The map levels and the global map
+
+At the end of each cycle the local map's keyframes split into the active level, the keyframes `ActiveKeyframeSet` returns, every keyframe for `LocalMapper`, and the constant level, the rest. `CullRedundantKeyframes` writes every keyframe it culls, before its landmarks are rehosted, to the global map `MapperBase::mpGlobalMap` with its pose, epoch and observations, the world positions of the landmarks it hosts, and the mapper's own factors that involve it (`ArchiveFactors`), the inertial factor that starts at it for `LocalMapperVI` and its relative pose and roll pitch factors for `LocalMapper`. Nothing in the global map moves until a loop closure, and `GlobalMapSnapshot` copies it under its mutex for another thread. `map_kf_pose.csv` logs every keyframe's pose, epoch and level (2 active, 1 constant, 0 global) at every cycle and at its archive, and `map_levels.csv` the counts of each level. The visualiser draws the global level green, the constant level dark red, and the active level red, every level's points at a size of 2.
+
+### 13.9 The NFR mapper's step bound and the device profiles
+
+`NfrMapper::optimize` rejects a Levenberg Marquardt step whose largest component exceeds `mapper_max_step`, as it rejects a failed step, which bounds the map's motion in one solve against the collapse at touchdown that a damping floor of $10^{-32}$ allowed. It is 10 on SITL and 0, no bound, elsewhere. A mapper is real time on a device of slowdown $k$ against the desktop core when $k \, t_\text{busy,p95} < \Delta t_\text{kf}$. `data/sitl_config_vo.json` serves the desktop, the Raspberry Pi 5 and the Jetson Orin Nano Super ($k$ = 4.3, busy p95 193 ms against 300 ms), `data/sitl_config_vo_pi4.json` the Raspberry Pi 4B ($k$ = 10) with five neighbours, a spacing of 0.5 s, an active window of 4 s and a span of 4.5 s, scaled and not replayed, and `data/sitl_config_vo_nfr.json` the NFR mapper on the desktop, the only device on which it is real time.
+
 ## 12. References
 
 1. Usenko, V., Demmel, N., Schubert, D., Stückler, J., Cremers, D. (2020). *Visual-Inertial Mapping with Non-Linear Factor Recovery*. arXiv:1904.06504v3.

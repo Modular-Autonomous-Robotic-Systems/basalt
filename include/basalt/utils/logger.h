@@ -425,6 +425,14 @@ public:
                      double thresh);
     void PrintMapFilter();
 
+    void AddMapScaleSettle(int64_t tNs, int64_t epoch, double step, int run,
+                           bool settled, int reason);
+    void PrintMapScaleSettle();
+    void AddMapKfPose(int64_t tNs, int64_t kfTNs, const Sophus::SE3d& T,
+                      int64_t epoch, int level);
+    void AddMapLevels(int64_t tNs, int activeKfs, int constantKfs,
+                      int globalKfs, int activeLms, int constantLms);
+
     void AddMapPublish(int64_t tNs, int points, int keyframes,
                       int lmdbLandmarks, int hostKfs);
     void PrintMapPublish();
