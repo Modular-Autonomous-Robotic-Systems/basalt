@@ -117,6 +117,19 @@ struct VioConfig {
     // Residuals between every pair of shared keyframes when true, and between
     // the oldest and every other when false.
     bool vio_local_map_pairwise;
+    // Standard deviations of the upper mapper's keyframe poses in the fit of
+    // the translation and yaw from the window's world to the mapper's,
+    // translation in metres and rotation in degrees, 0 disables the fit and
+    // the correction of the outputs.
+    double vio_global_map_drift_pos_std;
+    double vio_global_map_drift_rot_std_deg;
+    // Largest translation disagreement, in metres, of the shared keyframes
+    // under the current output transform above which the transform is fitted
+    // again, until it falls below a quarter of it, 0 fits in every solve.
+    double vio_global_map_drift_refit_m;
+    // Disagreement above which the mapper's poses are rejected, for the
+    // relative rows and the fit alike, 0 never rejects.
+    double vio_global_map_drift_reject_m;
 
     // Independently gated stationary body detector stages, combined by
     // logical AND into mpIsStationary.

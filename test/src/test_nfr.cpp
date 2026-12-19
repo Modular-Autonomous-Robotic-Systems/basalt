@@ -111,6 +111,30 @@ TEST(PreIntegrationTestSuite, RelPoseGSTest) {
   }
 }
 
+TEST(PreIntegrationTestSuite, DriftPoseTest) {
+  const Sophus::SE3d T_m_w(Sophus::SO3d::rotZ(0.7),
+                           Eigen::Vector3d(120.0, -45.0, 3.0));
+  Sophus::SE3d T_w_k = Sophus::se3_expd(Sophus::Vector6d::Random());
+  T_w_k.translation() += Eigen::Vector3d(80.0, 60.0, 10.0);
+  const Sophus::SE3d T_m_k =
+      Sophus::se3_expd(Sophus::Vector6d::Random() / 100) * T_m_w * T_w_k;
+
+  Eigen::Matrix<double, 6, 4> d_res_d_drift;
+  basalt::driftPoseError<double>(T_m_w, T_w_k, T_m_k, &d_res_d_drift);
+
+  Eigen::Vector4d x0;
+  x0.setZero();
+  test_jacobian(
+      "d_res_d_drift", d_res_d_drift,
+      [&](const Eigen::Vector4d& x) {
+        Sophus::SE3d T_m_w_new = T_m_w;
+        T_m_w_new.translation() += x.head<3>();
+        T_m_w_new.so3() = Sophus::SO3d::rotZ(x[3]) * T_m_w_new.so3();
+        return basalt::driftPoseError<double>(T_m_w_new, T_w_k, T_m_k);
+      },
+      x0);
+}
+
 TEST(PreIntegrationTestSuite, AbsPositionTest) {
   Sophus::SE3d T_w_i = Sophus::se3_expd(Sophus::Vector6d::Random());
 

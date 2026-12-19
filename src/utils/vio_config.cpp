@@ -93,6 +93,10 @@ VioConfig::VioConfig() {
   vio_local_map_pos_std = 0.0;
   vio_local_map_rot_std_deg = 0.0;
   vio_local_map_pairwise = true;
+  vio_global_map_drift_pos_std = 0.0;
+  vio_global_map_drift_rot_std_deg = 0.0;
+  vio_global_map_drift_refit_m = 0.0;
+  vio_global_map_drift_reject_m = 0.0;
 
   vio_stationary_enable_shoe = true;
   vio_stationary_enable_mahalanobis = true;
@@ -255,6 +259,10 @@ void serialize(Archive& ar, basalt::VioConfig& config) {
   ar(CEREAL_NVP(config.vio_local_map_pos_std));
   ar(CEREAL_NVP(config.vio_local_map_rot_std_deg));
   ar(CEREAL_NVP(config.vio_local_map_pairwise));
+  ar(CEREAL_NVP(config.vio_global_map_drift_pos_std));
+  ar(CEREAL_NVP(config.vio_global_map_drift_rot_std_deg));
+  ar(CEREAL_NVP(config.vio_global_map_drift_refit_m));
+  ar(CEREAL_NVP(config.vio_global_map_drift_reject_m));
 
   ar(CEREAL_NVP(config.vio_stationary_enable_shoe));
   ar(CEREAL_NVP(config.vio_stationary_enable_mahalanobis));

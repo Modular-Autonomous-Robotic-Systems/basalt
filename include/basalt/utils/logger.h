@@ -2,6 +2,8 @@
 
 #include <basalt/utils/time_utils.hpp>
 
+#include <sophus/se3.hpp>
+
 #include <atomic>
 #include <fstream>
 #include <functional>
@@ -242,6 +244,11 @@ public:
                         double sigmaStep);
     void PrintVioLocalMap();
     void AddVioPrior(int64_t tNs, const VioPriorRow& row);
+    void AddVioGlobalMapDrift(int64_t tNs, int keyframes, bool refit,
+                              const Eigen::Vector3d& pMW, double yawMWDeg,
+                              double cost, double maxTransRes,
+                              double maxRotResDeg);
+    void PrintVioGlobalMapDrift();
     void AddVioDelayedMarg(int64_t tNs, int steps, int records, int started,
                            int installed, int coarse, double anchorSigma,
                            double anchorTiltDeg, double jobSeconds,

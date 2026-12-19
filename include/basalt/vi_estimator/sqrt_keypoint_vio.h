@@ -47,6 +47,38 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 namespace basalt {
 
+// A window keyframe pose and the upper mapper's pose of the same keyframe
+// carried to the latest epoch.
+struct DriftPair {
+    Sophus::SE3d mTwk;
+    Sophus::SE3d mTmk;
+
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+};
+
+// Whether the estimator fits the output transform and accepts the mapper's
+// poses, from the largest translation disagreement of the shared keyframes
+// under the current transform. The fit runs while the disagreement has
+// exceeded the refit bound and not yet fallen below a quarter of it, and the
+// mapper's poses are rejected while it exceeds the rejection bound. A bound
+// of 0 disables its rule.
+struct MapAcceptance {
+    double mRefitM = 0;
+    double mRejectM = 0;
+    bool mRefit = true;
+    bool mRejected = false;
+
+    void Update(double maxTrans) {
+        mRejected = mRejectM > 0 && maxTrans > mRejectM;
+        if (mRefitM <= 0 || mRejected) return;
+        if (maxTrans > mRefitM)
+            mRefit = true;
+        else if (maxTrans < 0.25 * mRefitM)
+            mRefit = false;
+    }
+    bool Fits() const { return !mRejected && (mRefitM <= 0 || mRefit); }
+};
+
 template <class Scalar_>
 class SqrtKeypointVioEstimator : public VioEstimatorBase<Scalar_>,
                                  public SqrtBundleAdjustmentBase<Scalar_> {
@@ -176,9 +208,11 @@ public:
                        Scalar* maxRot = nullptr) const;
     // Timestamps of the keyframes the mapper and the window share, oldest
     // first, and their mapper poses carried to the latest epoch. Empty while
-    // the term is off or the gate is closed.
+    // the gate is closed, or, unless requireRows is false, while the local
+    // map rows are off or the mapper's poses are rejected.
     void GetLocalMapPoses(const AbsOrderMap& aom, std::vector<int64_t>& vIds,
-                          Eigen::aligned_vector<Sophus::SE3d>& vPoses) const;
+                          Eigen::aligned_vector<Sophus::SE3d>& vPoses,
+                          bool requireRows = true) const;
     // Agreement between the mapper's and the window's consecutive shared
     // keyframes, and the pull of the solve and of the local map rows on the
     // log scale in the first iteration of optimize.
@@ -206,6 +240,25 @@ public:
                            const Eigen::aligned_vector<RelPoseFactor>& vFactors,
                            MatX& J, VecX& r, Scalar* maxTrans,
                            Scalar* maxRot) const;
+    // Pairs of every keyframe the mapper and the window share, oldest first.
+    // Empty while the fit of the transform to the mapper's world is off or
+    // its gate is closed, or, unless measure is set, while the acceptance
+    // holds the transform or rejects the mapper's poses.
+    void GetGlobalMapPairs(const AbsOrderMap& aom,
+                           Eigen::aligned_vector<DriftPair>& vPairs,
+                           bool measure = false) const;
+    // Rows of the pose error of every shared keyframe carried by Tmw, with
+    // columns for the translation and yaw of Tmw only, each weighted by the
+    // inverse of their number.
+    void GlobalMapPoseDriftRows2(
+        const Eigen::aligned_vector<DriftPair>& vPairs, const Sophus::SE3d& Tmw,
+        Eigen::MatrixXd& J, Eigen::VectorXd& r, double* maxTrans = nullptr,
+        double* maxRot = nullptr) const;
+    // A pose, point or state carried from the window's world to the mapper's.
+    Sophus::SE3d ToMapFrame(const Sophus::SE3d& T) const;
+    Eigen::Vector3d ToMapFrame(const Eigen::Vector3d& p) const;
+    PoseVelBiasState<double> ToMapFrame(
+        const PoseVelBiasState<double>& s) const;
     void StopDelayedMarg();
     // Replaces the prior by its marginal on the gravity and scale block and
     // the window state it holds, drops every keyframe pose with its landmarks
@@ -461,5 +514,16 @@ private:
     int mpLocalMapPairs = 0;
     Scalar mpLocalMapMaxTrans = 0, mpLocalMapMaxRot = 0;
     LocalMapDiagnostics mpLocalMapDiag;
+
+    // Translation and yaw from the window's world to the upper mapper's,
+    // fitted in optimize and applied to every published pose once
+    // mpTmwActive is set.
+    Sophus::SE3d mpTmw;
+    bool mpTmwActive = false;
+    // Pair count, cost and largest unweighted residuals of the fit at the end
+    // of the last optimize.
+    int mpDriftPairs = 0;
+    double mpDriftCost = 0, mpDriftMaxTrans = 0, mpDriftMaxRot = 0;
+    MapAcceptance mpMapAcceptance;
 };
 }  // namespace basalt

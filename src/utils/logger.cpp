@@ -399,6 +399,11 @@ Logger::Logger(const std::string& outputDirectory, bool consoleEnabled)
               {"pose_drot_max", "f"}, {"pose_mean_dp_max", "f"},
               {"pose_quad", "f"}, {"pose_lin", "f"}});
 
+    Register("vio_global_map_drift", "[VIO][global-map-drift]",
+             {{"t_ns", "ns"}, {"keyframes", "count"}, {"refit", "count"},
+              {"p_m_w", "vec3"}, {"yaw_m_w_deg", "f"}, {"cost", "f"},
+              {"max_trans_res", "f"}, {"max_rot_res_deg", "f"}});
+
     Register("vio_gravity_scale", "[VIO][gravity-scale]",
              {{"t_ns", "ns"}, {"epoch", "count"}, {"sigma_step", "f"},
               {"tilt_step_deg", "f"}, {"scale_cumulative", "f"},
@@ -942,6 +947,25 @@ void Logger::AddVioPrior(int64_t tNs, const VioPriorRow& row) {
     s.add("pose_lin", row.mPoseLin);
     s.CommitRow();
 }
+
+void Logger::AddVioGlobalMapDrift(int64_t tNs, int keyframes, bool refit,
+                                  const Eigen::Vector3d& pMW, double yawMWDeg,
+                                  double cost, double maxTransRes,
+                                  double maxRotResDeg) {
+    if (!mpEnabled) return;
+    AggregateStats& s = mpAggregates.at("vio_global_map_drift");
+    s.add_int("t_ns", tNs);
+    s.add("keyframes", double(keyframes));
+    s.add("refit", refit ? 1.0 : 0.0);
+    s.add("p_m_w", Eigen::VectorXd(pMW));
+    s.add("yaw_m_w_deg", yawMWDeg);
+    s.add("cost", cost);
+    s.add("max_trans_res", maxTransRes);
+    s.add("max_rot_res_deg", maxRotResDeg);
+    s.CommitRow();
+}
+
+void Logger::PrintVioGlobalMapDrift() { Emit("vio_global_map_drift"); }
 
 void Logger::AddVioGravityScale(int64_t tNs, int64_t epoch, double sigmaStep,
                                 double tiltStepDeg, double scaleCumulative,

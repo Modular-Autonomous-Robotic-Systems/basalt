@@ -7,6 +7,7 @@
 #include <basalt/linearization/imu_block.hpp>
 #include <basalt/vi_estimator/delayed_marginalisation.h>
 #include <basalt/vi_estimator/marg_helper.h>
+#include <basalt/vi_estimator/sqrt_keypoint_vio.h>
 
 #include <deque>
 #include <iostream>
@@ -1052,3 +1053,29 @@ TEST(VioTestSuite, DelayedMargCoarseBiasPriorTest) {
   EXPECT_LT((free.mCoarseBg - bg).norm(), 1e-4);
 }
 #endif
+
+TEST(VioTestSuite, MapAcceptanceTest) {
+  basalt::MapAcceptance a;
+  a.mRefitM = 0.5;
+  a.mRejectM = 5.0;
+  EXPECT_TRUE(a.Fits());
+  a.Update(0.2);
+  EXPECT_TRUE(a.Fits());
+  a.Update(0.1);
+  EXPECT_FALSE(a.Fits());
+  a.Update(0.4);
+  EXPECT_FALSE(a.Fits());
+  a.Update(0.6);
+  EXPECT_TRUE(a.Fits());
+  a.Update(6.0);
+  EXPECT_TRUE(a.mRejected);
+  EXPECT_FALSE(a.Fits());
+  a.Update(0.3);
+  EXPECT_FALSE(a.mRejected);
+  EXPECT_TRUE(a.Fits());
+
+  basalt::MapAcceptance always;
+  always.Update(100.0);
+  EXPECT_FALSE(always.mRejected);
+  EXPECT_TRUE(always.Fits());
+}

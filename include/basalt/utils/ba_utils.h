@@ -177,6 +177,37 @@ Sophus::Vector6<Scalar> relPoseErrorGS(
   return res;
 }
 
+// Pose error of T_w_k carried into the world m by the translation and yaw
+// T_m_w, against T_m_k, with its Jacobian in the left world increment of
+// T_m_w restricted to its translation and its rotation about the world z
+// axis.
+template <class Scalar>
+Sophus::Vector6<Scalar> driftPoseError(
+    const Sophus::SE3<Scalar>& T_m_w, const Sophus::SE3<Scalar>& T_w_k,
+    const Sophus::SE3<Scalar>& T_m_k,
+    Eigen::Matrix<Scalar, 6, 4>* d_res_d_drift = nullptr) {
+  const Sophus::SE3<Scalar> T_c = T_m_w * T_w_k;
+  Sophus::Matrix6<Scalar> d_res_d_T_c;
+  const Sophus::Vector6<Scalar> res = relPoseErrorGS<Scalar>(
+      Sophus::SE3<Scalar>(), T_c, T_m_k, Scalar(1),
+      d_res_d_drift ? &d_res_d_T_c : nullptr);
+
+  if (d_res_d_drift) {
+    // A yaw of T_m_w moves the corrected position by e_z x q.
+    const Eigen::Matrix<Scalar, 3, 1> q =
+        T_c.translation() - T_m_w.translation();
+    Eigen::Matrix<Scalar, 6, 4> M;
+    M.setZero();
+    M.template topLeftCorner<3, 3>().setIdentity();
+    M(0, 3) = -q.y();
+    M(1, 3) = q.x();
+    M(5, 3) = Scalar(1);
+    *d_res_d_drift = d_res_d_T_c * M;
+  }
+
+  return res;
+}
+
 template <class Scalar, class CamT>
 inline bool linearizePoint(
     const Eigen::Matrix<Scalar, 2, 1>& kpt_obs, const Keypoint<Scalar>& kpt_pos,

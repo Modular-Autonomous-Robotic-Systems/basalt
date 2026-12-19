@@ -80,6 +80,8 @@ SqrtKeypointVioEstimator<Scalar_>::SqrtKeypointVioEstimator(
     obs_std_dev = Scalar(config.vio_obs_std_dev);
     huber_thresh = Scalar(config.vio_obs_huber_thresh);
     mpZeroVelocityWeight = Scalar(config.vio_zero_velocity_weight);
+    mpMapAcceptance.mRefitM = config.vio_global_map_drift_refit_m;
+    mpMapAcceptance.mRejectM = config.vio_global_map_drift_reject_m;
     mpStationaryEnableShoe = config.vio_stationary_enable_shoe;
     mpStationaryEnableMahalanobis = config.vio_stationary_enable_mahalanobis;
     mpStationaryEnableFlow = config.vio_stationary_enable_flow;
@@ -661,6 +663,8 @@ SqrtKeypointVioEstimator<Scalar_>::measure(
     mpLocalMapPairs = 0;
     mpLocalMapMaxTrans = mpLocalMapMaxRot = 0;
     mpLocalMapDiag = LocalMapDiagnostics();
+    mpDriftPairs = 0;
+    mpDriftCost = mpDriftMaxTrans = mpDriftMaxRot = 0;
     const double poseUpdateSeconds = tPoseUpdate.elapsed();
 
     if (meas.get()) {
@@ -974,9 +978,9 @@ SqrtKeypointVioEstimator<Scalar_>::measure(
     optimize_and_marg(num_points_connected, lost_landmaks);
     const double optMargSeconds = tOptMarg.elapsed();
     mpLogger->AddVioPoseUpdate(
-        opt_flow_meas->t_ns, poseUpdatePending, mpLocalMapPairs, 0,
-        double(mpLocalMapMaxTrans), double(mpLocalMapMaxRot),
-        config.vio_local_map_pos_std,
+        opt_flow_meas->t_ns, poseUpdatePending, mpLocalMapPairs,
+        mpMapAcceptance.mRejected ? 1 : 0, double(mpLocalMapMaxTrans),
+        double(mpLocalMapMaxRot), config.vio_local_map_pos_std,
         config.vio_local_map_rot_std_deg * M_PI / 180.0);
     mpLogger->AddVioLocalMap(
         opt_flow_meas->t_ns, mpLocalMapDiag.mKeyframes, mpLocalMapPairs,
@@ -986,6 +990,12 @@ SqrtKeypointVioEstimator<Scalar_>::measure(
         mpLocalMapDiag.mGradRest, mpLocalMapDiag.mHessRest,
         mpLocalMapDiag.mGradLocalMap, mpLocalMapDiag.mHessLocalMap,
         mpLocalMapDiag.mSigmaStep);
+    mpLogger->AddVioGlobalMapDrift(
+        opt_flow_meas->t_ns, mpDriftPairs, mpMapAcceptance.Fits(),
+        mpTmw.translation(),
+        std::atan2(mpTmw.so3().matrix()(1, 0), mpTmw.so3().matrix()(0, 0)) *
+            180.0 / M_PI,
+        mpDriftCost, mpDriftMaxTrans, mpDriftMaxRot * 180.0 / M_PI);
     PoseVelBiasStateWithLin p = frame_states.at(last_state_t_ns);
 
     {
@@ -1002,7 +1012,8 @@ SqrtKeypointVioEstimator<Scalar_>::measure(
     Timer tPublish;
     if (this->out_state_queue) {
         typename PoseVelBiasState<double>::Ptr data(
-            new PoseVelBiasState<double>(p.getState().template cast<double>()));
+            new PoseVelBiasState<double>(
+                ToMapFrame(p.getState().template cast<double>())));
 
         this->out_state_queue->try_push(data);
     }
@@ -1016,15 +1027,16 @@ SqrtKeypointVioEstimator<Scalar_>::measure(
 
         for (const auto& kv : frame_states) {
             data->states.emplace_back(
-                kv.second.getState().T_w_i.template cast<double>());
+                ToMapFrame(kv.second.getState().T_w_i.template cast<double>()));
         }
 
         for (const auto& kv : frame_poses) {
             data->frames.emplace_back(
-                kv.second.getPose().template cast<double>());
+                ToMapFrame(kv.second.getPose().template cast<double>()));
         }
 
         get_current_points(data->points, data->point_ids);
+        for (Eigen::Vector3d& pt : data->points) pt = ToMapFrame(pt);
 
         data->projections.resize(opt_flow_meas->observations.size());
         computeProjections(data->projections, last_state_t_ns);
@@ -1046,8 +1058,11 @@ SqrtKeypointVioEstimator<Scalar_>::measure(
         int(this->vision_data_queue.size()), int(this->imu_data_queue.size()));
     // mpLogger->PrintVioTiming();
 
+    const PoseVelBiasState<double> out =
+        ToMapFrame(p.getState().template cast<double>());
     typename PoseVelBiasState<Scalar>::Ptr d(new PoseVelBiasState<Scalar>(
-        p.getT_ns(), p.getState().T_w_i, p.getState().vel_w_i, mpBg, mpBa));
+        p.getT_ns(), out.T_w_i.template cast<Scalar>(),
+        out.vel_w_i.template cast<Scalar>(), mpBg, mpBa));
 
     return d;
 }
@@ -2038,6 +2053,16 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
                 mpLocalMapMaxRot = localMapMaxRot;
                 if (applyLocalMap) LocalMapGaps(aom, mpLocalMapDiag);
             }
+            // The transform to the upper mapper's world is fitted beside the
+            // window with no column in common, against the window poses of
+            // this linearisation held constant.
+            Eigen::aligned_vector<DriftPair> vDriftPairs;
+            GetGlobalMapPairs(aom, vDriftPairs);
+            Eigen::MatrixXd driftJ;
+            Eigen::VectorXd driftR;
+            GlobalMapPoseDriftRows2(vDriftPairs, mpTmw, driftJ, driftR);
+            const bool applyDrift = driftJ.rows() > 0;
+            if (applyDrift) error_total += Scalar(0.5 * driftR.squaredNorm());
             if (applyGsJump)
                 error_total +=
                     Scalar(0.5) * gsJumpW2.dot(gsJump.cwiseProduct(gsJump));
@@ -2105,6 +2130,7 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
                 // }
 
                 VecX inc;
+                Eigen::Vector4d driftInc = Eigen::Vector4d::Zero();
                 double getDenseHBSeconds = 0.0, solveSeconds = 0.0;
                 {
                     Timer t;
@@ -2209,10 +2235,21 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
                     if (mpGsActive) inc = gauge_P * inc;
                     if (scaleCol >= 0)
                         mpLocalMapDiag.mSigmaStep = double(-inc[scaleCol]);
+
+                    // The block diagonal system is solved block by block
+                    // with the window's damping.
+                    if (applyDrift) {
+                        Eigen::Matrix4d Hd = driftJ.transpose() * driftJ;
+                        const Eigen::Vector4d bd = driftJ.transpose() * driftR;
+                        Hd.diagonal() += (Hd.diagonal() * double(lambda))
+                                             .cwiseMax(double(min_lambda));
+                        driftInc = Hd.ldlt().solve(bd);
+                    }
                 }
 
                 // backup state (then apply increment and check cost decrease)
                 backup();
+                const Sophus::SE3d tmwBackup = mpTmw;
 
                 // backsubstitute (with scaled pose increment)
                 Scalar l_diff = 0;
@@ -2232,6 +2269,11 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
                     if (applyLocalMap) {
                         const VecX dr = localMapJ * inc;
                         l_diff -= dr.dot(localMapR + Scalar(0.5) * dr);
+                    }
+                    if (applyDrift) {
+                        driftInc = -driftInc;
+                        const Eigen::VectorXd dr = driftJ * driftInc;
+                        l_diff -= Scalar(dr.dot(driftR + 0.5 * dr));
                     }
                     if (applyGsJump) {
                         const Vec3 dg = inc.template head<GRAVITY_SCALE_SIZE>();
@@ -2266,8 +2308,17 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
                         inc.template head<GRAVITY_SCALE_SIZE>());
                 }
 
+                if (applyDrift) {
+                    mpTmw.translation() += driftInc.head<3>();
+                    mpTmw.so3() = Sophus::SO3d::rotZ(driftInc[3]) * mpTmw.so3();
+                    mpTmwActive = true;
+                }
+
                 // compute stepsize
                 Scalar step_norminf = inc.array().abs().maxCoeff();
+                if (applyDrift)
+                    step_norminf = std::max(
+                        step_norminf, Scalar(driftInc.cwiseAbs().maxCoeff()));
 
                 // compute error update applying increment
                 Scalar after_update_marg_prior_error = 0;
@@ -2329,6 +2380,13 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
                         LocalMapRows(aom, localMapJNew, localMapRNew);
                     after_error_total +=
                         Scalar(0.5) * localMapRNew.squaredNorm();
+                }
+                if (applyDrift) {
+                    Eigen::MatrixXd driftJNew;
+                    Eigen::VectorXd driftRNew;
+                    GlobalMapPoseDriftRows2(vDriftPairs, mpTmw, driftJNew,
+                                            driftRNew);
+                    after_error_total += Scalar(0.5 * driftRNew.squaredNorm());
                 }
                 const Vec3 gsJumpNew =
                     applyGsJump
@@ -2442,6 +2500,7 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
                     //        lambda = std::min(max_lambda, lambda);
 
                     restore();
+                    mpTmw = tmwBackup;
                     it++;
                     it_rejected++;
 
@@ -2458,6 +2517,20 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize() {
                 Scalar(0.5) * gsJumpW2.dot(gsJump.cwiseProduct(gsJump));
         }
         if (mpGsActive) RecentreGravityScale();
+
+        {
+            Eigen::aligned_vector<DriftPair> vPairs;
+            GetGlobalMapPairs(aom, vPairs, true);
+            Eigen::MatrixXd J;
+            Eigen::VectorXd r;
+            mpDriftMaxTrans = mpDriftMaxRot = 0;
+            GlobalMapPoseDriftRows2(vPairs, mpTmw, J, r, &mpDriftMaxTrans,
+                                    &mpDriftMaxRot);
+            mpDriftPairs = int(r.rows() / POSE_SIZE);
+            mpDriftCost = 0.5 * r.squaredNorm();
+            // The disagreement of this solve gates the next one.
+            if (!vPairs.empty()) mpMapAcceptance.Update(mpDriftMaxTrans);
+        }
 
         const double optimizeSeconds = timer_total.elapsed();
         mpLogger->SolverScratch().add("optimize", optimizeSeconds).format("ms");
@@ -2504,7 +2577,9 @@ void SqrtKeypointVioEstimator<Scalar_>::PublishKeyframe() {
     Keyframe::Ptr kf(new Keyframe);
     kf->timestamp = last_state_t_ns;
     // Rebuilt rather than copied so linearized stays false, which
-    // NfrMapper::optimize asserts before applying an increment.
+    // NfrMapper::optimize asserts before applying an increment. The mapper
+    // holds the estimator's own poses and the output transform multiplies the
+    // outputs only, so that the transform is fitted to a map it does not move.
     kf->pose = PoseStateWithLin<double>(
         last_state_t_ns,
         it_state->second.getState().T_w_i.template cast<double>());
@@ -3171,16 +3246,51 @@ void SqrtKeypointVioEstimator<Scalar_>::StationaryRows(
 }
 
 namespace {
+// Isotropic information of one pose error with both variances multiplied by
+// norm, rotation standard deviation in radians.
+Sophus::Matrix6d poseInformation(double posStd, double rotStd, double norm) {
+    Sophus::Matrix6d info = Sophus::Matrix6d::Zero();
+    info.diagonal().head<3>().setConstant(1.0 / (posStd * posStd * norm));
+    info.diagonal().tail<3>().setConstant(1.0 / (rotStd * rotStd * norm));
+    return info;
+}
+
 // Isotropic information of one local map pair with both variances multiplied
 // by norm.
 Sophus::Matrix6d localMapInformation(const VioConfig& config, double norm) {
-    const double rotStd = config.vio_local_map_rot_std_deg * M_PI / 180.0;
-    Sophus::Matrix6d info = Sophus::Matrix6d::Zero();
-    info.diagonal().head<3>().setConstant(
-        1.0 / (config.vio_local_map_pos_std * config.vio_local_map_pos_std *
-               norm));
-    info.diagonal().tail<3>().setConstant(1.0 / (rotStd * rotStd * norm));
-    return info;
+    return poseInformation(config.vio_local_map_pos_std,
+                           config.vio_local_map_rot_std_deg * M_PI / 180.0,
+                           norm);
+}
+
+// The same for one pose error of the fit to the upper mapper's world.
+Sophus::Matrix6d driftInformation(const VioConfig& config, double norm) {
+    return poseInformation(
+        config.vio_global_map_drift_pos_std,
+        config.vio_global_map_drift_rot_std_deg * M_PI / 180.0, norm);
+}
+
+// Whitened drift pose errors of the given pairs and their Jacobians in the
+// translation and yaw of Tmw.
+void poseDriftRows(const Eigen::aligned_vector<DriftPair>& vPairs,
+                   const Sophus::SE3d& Tmw, const Sophus::Matrix6d& info,
+                   Eigen::MatrixXd& J, Eigen::VectorXd& r, double* maxTrans,
+                   double* maxRot) {
+    J.setZero(POSE_SIZE * vPairs.size(), 4);
+    r.setZero(POSE_SIZE * vPairs.size());
+    if (vPairs.empty()) return;
+
+    const Sophus::Matrix6d W = info.llt().matrixU();
+    for (size_t k = 0; k < vPairs.size(); ++k) {
+        Eigen::Matrix<double, POSE_SIZE, 4> Jk;
+        const Sophus::Vector6d res =
+            driftPoseError<double>(Tmw, vPairs[k].mTwk, vPairs[k].mTmk, &Jk);
+        const int row = int(POSE_SIZE * k);
+        J.block<POSE_SIZE, 4>(row, 0) = W * Jk;
+        r.segment<POSE_SIZE>(row) = W * res;
+        if (maxTrans) *maxTrans = std::max(*maxTrans, res.head<3>().norm());
+        if (maxRot) *maxRot = std::max(*maxRot, res.tail<3>().norm());
+    }
 }
 
 RelPoseFactor makeLocalMapFactor(int64_t i, int64_t j, const Sophus::SE3d& Ti,
@@ -3198,11 +3308,13 @@ RelPoseFactor makeLocalMapFactor(int64_t i, int64_t j, const Sophus::SE3d& Ti,
 template <class Scalar_>
 void SqrtKeypointVioEstimator<Scalar_>::GetLocalMapPoses(
     const AbsOrderMap& aom, std::vector<int64_t>& vIds,
-    Eigen::aligned_vector<Sophus::SE3d>& vPoses) const {
+    Eigen::aligned_vector<Sophus::SE3d>& vPoses, bool requireRows) const {
     vIds.clear();
     vPoses.clear();
-    if (!mpLocalMapOpen || config.vio_local_map_pos_std <= 0 ||
-        config.vio_local_map_rot_std_deg <= 0)
+    if (!mpLocalMapOpen ||
+        (requireRows &&
+         (mpMapAcceptance.mRejected || config.vio_local_map_pos_std <= 0 ||
+          config.vio_local_map_rot_std_deg <= 0)))
         return;
 
     const int64_t latest = this->mGsCorrectionLog
@@ -3357,6 +3469,60 @@ void SqrtKeypointVioEstimator<Scalar_>::RelPoseFactorRows(
             *maxTrans = std::max(*maxTrans, res.template head<3>().norm());
         if (maxRot) *maxRot = std::max(*maxRot, res.template tail<3>().norm());
     }
+}
+
+template <class Scalar_>
+void SqrtKeypointVioEstimator<Scalar_>::GetGlobalMapPairs(
+    const AbsOrderMap& aom, Eigen::aligned_vector<DriftPair>& vPairs,
+    bool measure) const {
+    vPairs.clear();
+    if (mpGsActive || config.vio_global_map_drift_pos_std <= 0 ||
+        config.vio_global_map_drift_rot_std_deg <= 0 ||
+        (!measure && !mpMapAcceptance.Fits()))
+        return;
+
+    std::vector<int64_t> vIds;
+    Eigen::aligned_vector<Sophus::SE3d> vPoses;
+    GetLocalMapPoses(aom, vIds, vPoses, false);
+    vPairs.reserve(vIds.size());
+    for (size_t k = 0; k < vIds.size(); ++k) {
+        vPairs.push_back(
+            {getPoseStateWithLin(vIds[k]).getPose().template cast<double>(),
+             vPoses[k]});
+    }
+}
+
+template <class Scalar_>
+void SqrtKeypointVioEstimator<Scalar_>::GlobalMapPoseDriftRows2(
+    const Eigen::aligned_vector<DriftPair>& vPairs, const Sophus::SE3d& Tmw,
+    Eigen::MatrixXd& J, Eigen::VectorXd& r, double* maxTrans,
+    double* maxRot) const {
+    poseDriftRows(
+        vPairs, Tmw,
+        driftInformation(config, double(std::max<size_t>(1, vPairs.size()))), J,
+        r, maxTrans, maxRot);
+}
+
+template <class Scalar_>
+Sophus::SE3d SqrtKeypointVioEstimator<Scalar_>::ToMapFrame(
+    const Sophus::SE3d& T) const {
+    return mpTmwActive ? mpTmw * T : T;
+}
+
+template <class Scalar_>
+Eigen::Vector3d SqrtKeypointVioEstimator<Scalar_>::ToMapFrame(
+    const Eigen::Vector3d& p) const {
+    return mpTmwActive ? Eigen::Vector3d(mpTmw * p) : p;
+}
+
+template <class Scalar_>
+PoseVelBiasState<double> SqrtKeypointVioEstimator<Scalar_>::ToMapFrame(
+    const PoseVelBiasState<double>& s) const {
+    if (!mpTmwActive) return s;
+    PoseVelBiasState<double> m = s;
+    m.T_w_i = mpTmw * s.T_w_i;
+    m.vel_w_i = mpTmw.so3() * s.vel_w_i;
+    return m;
 }
 
 // The ground keyframes are tied by the stationary residuals more rigidly than

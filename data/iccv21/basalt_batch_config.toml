@@ -50,6 +50,10 @@
 "config.vio_local_map_pos_std" = 0.0
 "config.vio_local_map_rot_std_deg" = 0.0
 "config.vio_local_map_pairwise" = true
+"config.vio_global_map_drift_pos_std" = 0.0
+"config.vio_global_map_drift_rot_std_deg" = 0.0
+"config.vio_global_map_drift_refit_m" = 0.0
+"config.vio_global_map_drift_reject_m" = 0.0
 "config.vio_stationary_enable_shoe" = true
 "config.vio_stationary_enable_mahalanobis" = true
 "config.vio_stationary_enable_flow" = false
