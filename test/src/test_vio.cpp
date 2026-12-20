@@ -8,6 +8,7 @@
 #include <basalt/vi_estimator/delayed_marginalisation.h>
 #include <basalt/vi_estimator/marg_helper.h>
 #include <basalt/vi_estimator/sqrt_keypoint_vio.h>
+#include <basalt/vi_estimator/local_mapper_vi.h>
 
 #include <deque>
 #include <iostream>
@@ -1078,4 +1079,44 @@ TEST(VioTestSuite, MapAcceptanceTest) {
   always.Update(100.0);
   EXPECT_FALSE(always.mRejected);
   EXPECT_TRUE(always.Fits());
+}
+
+TEST(VioTestSuite, LocalMapperBoxMinusTest) {
+  basalt::PoseVelBiasState<double> x0;
+  x0.T_w_i = Sophus::SE3d(Sophus::SO3d::exp(Eigen::Vector3d(0.1, -0.2, 0.3)),
+                          Eigen::Vector3d(1, 2, 3));
+  x0.vel_w_i = Eigen::Vector3d(0.5, -0.5, 0.1);
+  x0.bias_gyro = Eigen::Vector3d(1e-3, 2e-3, -1e-3);
+  x0.bias_accel = Eigen::Vector3d(0.01, -0.02, 0.03);
+  basalt::lmvi::Vec15 inc;
+  inc << 0.3, -0.1, 0.2, 0.01, -0.02, 0.03, 0.1, 0.2, -0.3, 1e-4, -2e-4,
+      3e-4, 1e-3, 2e-3, -3e-3;
+  basalt::PoseVelBiasState<double> x = x0;
+  x.applyInc(inc);
+  EXPECT_TRUE(basalt::lmvi::boxMinus(x, x0).isApprox(inc, 1e-9));
+  EXPECT_TRUE(basalt::lmvi::boxMinus(x0, x0).isZero(1e-12));
+}
+
+TEST(VioTestSuite, LocalMapperGaugeAlignmentTest) {
+  const Sophus::SO3d Rz = Sophus::SO3d::rotZ(0.7);
+  const Eigen::Vector3d t(5, -3, 2);
+  // A spread trajectory and a vertical climb whose positions share one
+  // horizontal point, where a fit to the positions has no defined yaw.
+  for (const double spread : {1.0, 0.0}) {
+    Eigen::aligned_vector<Sophus::SE3d> a, b;
+    for (int k = 0; k < 6; ++k) {
+      const Sophus::SE3d T(
+          Sophus::SO3d::exp(Eigen::Vector3d(0.05 * k, -0.03 * k, 0.2 * k)),
+          Eigen::Vector3d(spread * std::cos(k), spread * 2 * std::sin(0.5 * k),
+                          0.5 * k));
+      a.push_back(T);
+      b.push_back(Sophus::SE3d(Rz, t) * T);
+    }
+    Eigen::Vector3d ca, cb;
+    const Sophus::SO3d R = basalt::lmvi::gaugeAlignment(a, b, ca, cb);
+    EXPECT_NEAR((R.inverse() * Rz).log().norm(), 0, 1e-9);
+    for (size_t k = 0; k < a.size(); ++k)
+      EXPECT_TRUE((R * (a[k].translation() - ca) + cb)
+                      .isApprox(b[k].translation(), 1e-9));
+  }
 }

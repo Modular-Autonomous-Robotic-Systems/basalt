@@ -91,8 +91,8 @@ void Controller::Stop() {
     // (4) Local mapper receives nullptr from VIO → exits its loop.
     //     Stop() joins the mapper thread.
     std::cout << "Stopping Local Mapping" << std::endl;
-    if (local_mapper_) {
-        local_mapper_->Stop();
+    if (mpMapper) {
+        mpMapper->Stop();
     }
     std::cout << "Local Mapping Stopped" << std::endl;
 
@@ -203,25 +203,31 @@ void Controller::initialize(int64_t t_ns, const Sophus::SE3d& T_w_i,
     }
 
     // 4. Wire VIO outputs to the local mapper input queues. The keyframe queue
-    //    drives the mapper, the marginalisation queue refines what it holds.
-    local_map_input_queue_.set_capacity(10);
-    vio_estimator_->out_marg_queue = &local_map_input_queue_;
-
+    //    drives the mapper, the marginalisation queue refines what the
+    //    non linear factor recovery mapper holds.
     local_map_kf_queue_.set_capacity(100);
     vio_estimator_->mpKFOutputQueue = &local_map_kf_queue_;
 
-    // 5. Create and wire the local mapper.
-    local_mapper_ =
-        std::make_shared<basalt::LocalMapper>(calib_, vio_config_, mpLogger);
-    local_mapper_->SetMarginalisationDataInputQueue(&local_map_input_queue_);
-    local_mapper_->SetKFInputQueue(&local_map_kf_queue_);
-    local_mapper_->SetGravityScaleCorrectionLog(
-        vio_estimator_->mGsCorrectionLog);
-    local_mapper_->SetVIOPoseUpdateCallback(
+    // 5. Create and wire the local mapper selected by local_mapper_type.
+    if (vio_config_.local_mapper_type == basalt::LocalMapperType::VI) {
+        mpMapper = std::make_shared<basalt::LocalMapperVI>(calib_, vio_config_,
+                                                           mpLogger);
+    } else {
+        local_map_input_queue_.set_capacity(10);
+        vio_estimator_->out_marg_queue = &local_map_input_queue_;
+        local_mapper_ = std::make_shared<basalt::LocalMapper>(
+            calib_, vio_config_, mpLogger);
+        local_mapper_->SetMarginalisationDataInputQueue(
+            &local_map_input_queue_);
+        mpMapper = local_mapper_;
+    }
+    mpMapper->SetKFInputQueue(&local_map_kf_queue_);
+    mpMapper->SetGravityScaleCorrectionLog(vio_estimator_->mGsCorrectionLog);
+    mpMapper->SetVIOPoseUpdateCallback(
         [this](const auto& poses, int64_t gsEpoch) {
             vio_estimator_->QueuePoseUpdates(poses, gsEpoch);
         });
-    local_mapper_->Initialise();
+    mpMapper->Initialise();
 
     if (mpUseProducerConsumerArchitecture) {
         // 6. Connect Queues for producer consumer architecture
@@ -352,6 +358,10 @@ void Controller::process_pose_queue_loop() {
 
 std::shared_ptr<basalt::LocalMapper> Controller::GetLocalMapper() const {
     return local_mapper_;
+}
+
+std::shared_ptr<basalt::MapperBase<double>> Controller::GetMapper() const {
+    return mpMapper;
 }
 
 basalt::VioEstimatorBase<double>::Ptr Controller::GetVIO() const {

@@ -398,6 +398,7 @@ target_sources(basalt
     ${CMAKE_CURRENT_SOURCE_DIR}/src/vi_estimator/sqrt_keypoint_vo.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/vi_estimator/vio_estimator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/vi_estimator/local_mapper.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/vi_estimator/local_mapper_vi.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/vi_estimator/mapper_base.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/controller.cpp
 )

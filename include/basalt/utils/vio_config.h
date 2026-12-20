@@ -41,6 +41,8 @@ namespace basalt {
 
 enum class LinearizationType { ABS_QR, ABS_SC, REL_SC };
 
+enum class LocalMapperType { NFR, VI };
+
 struct VioConfig {
     VioConfig();
     void load(const std::string& filename);
@@ -249,12 +251,39 @@ struct VioConfig {
     double local_mapper_max_span_s;
     // Temporal neighbours every new keyframe is matched against.
     int local_mapper_match_neighbours;
+    // VI selects the visual inertial mapper, NFR the non linear factor
+    // recovery mapper.
+    LocalMapperType local_mapper_type;
+    // A frame is published to the mapper once this many seconds have passed
+    // since the last published keyframe, 0 disables.
+    double local_mapper_kf_max_interval_s;
+    // Longest inertial interval a cull of the visual inertial mapper may
+    // create by merging two intervals.
+    double local_mapper_vi_max_imu_span_s;
+    // Shortest interval between two keyframes of the visual inertial mapper.
+    // A keyframe closer than this to the last one is skipped, and its
+    // inertial samples join the interval of the next one kept. 0 keeps every
+    // keyframe.
+    double local_mapper_vi_kf_min_interval_s;
     // Largest absolute log scale step of the gravity and scale log that counts
     // towards settling, 0 settles at once. Until the scale settles the mapper
     // keeps every keyframe and culls only beyond its capacity.
     double local_mapper_scale_settle_thresh;
     // Consecutive scale steps below the threshold that settle the scale.
     int local_mapper_scale_settle_count;
+    // Gyroscope bias change, in rad/s, beyond which an inertial factor of the
+    // visual inertial mapper is integrated again.
+    double local_mapper_vi_reintegrate_bg_thresh;
+    // Seconds of the newest keyframes the visual inertial mapper's
+    // adjustment frees, at least one keyframe staying fixed.
+    double local_mapper_vi_active_s;
+    // Largest number of landmarks the adjustment linearises, those with the
+    // most observations, 0 for all.
+    int local_mapper_vi_max_landmarks;
+    // Weight of the estimator's corrected scale against the map's own when
+    // the map follows a gravity and scale correction, 1 applying the
+    // correction in full and 0 keeping the map's scale.
+    double local_mapper_vi_scale_fuse_w;
 };
 
 }  // namespace basalt

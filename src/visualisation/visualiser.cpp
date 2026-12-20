@@ -23,7 +23,7 @@ SlamVisualiser::SlamVisualiser(basalt::Controller& controller)
     : mpController(controller),
       mpCalib(controller.GetCalibration()),
       mpVio(controller.GetVIO()),
-      mpLocalMapper(controller.GetLocalMapper()),
+      mpLocalMapper(controller.GetMapper()),
       mpOpticalFlow(controller.GetOpticalFlow()) {}
 
 SlamVisualiser::~SlamVisualiser() { Stop(); }

@@ -371,6 +371,9 @@ private:
     bool take_kf;
     // Raised where the keyframe is committed, cleared by PublishKeyframe.
     bool mpIsCurrentFrameKF = false;
+    std::vector<ImuData<double>> mvpKfImuSamples;
+    int64_t mpLastPublishedKfTNs = -1;
+    int64_t mpKfQueueDropped = 0;
 
     struct GsAnchor {
         Vec3 dir;

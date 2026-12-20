@@ -59,7 +59,7 @@ private:
     basalt::Controller& mpController;
     basalt::Calibration<double>& mpCalib;
     basalt::VioEstimatorBase<double>::Ptr mpVio;
-    std::shared_ptr<basalt::LocalMapper> mpLocalMapper;
+    std::shared_ptr<basalt::MapperBase<double>> mpLocalMapper;
     // Held only to read patch_coord for the optical-flow overlay (G1).
     basalt::OpticalFlowBase::Ptr mpOpticalFlow;
 

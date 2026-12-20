@@ -600,6 +600,14 @@ Logger::Logger(const std::string& outputDirectory, bool consoleEnabled)
              {{"t_ns", "ns"}, {"lm_before", "count"}, {"lm_after", "count"},
               {"min_obs", "count"}, {"thresh", "f"}});
 
+    Register("map_vi_opt", "[Local Mapper][vi-opt]",
+             {{"t_ns", "ns"}, {"iterations", "count"}, {"rejected", "count"},
+              {"error_before", "f"}, {"error_after", "f"}, {"lambda", "f"},
+              {"tracked", "count"}, {"active_kfs", "count"},
+              {"keyframes", "count"}, {"imu_factors", "count"},
+              {"landmarks", "count"}, {"aborted", "count"},
+              {"mature", "count"}});
+
     Register("map_scale_settle", "[Local Mapper][scale-settle]",
              {{"t_ns", "ns"}, {"epoch", "count"}, {"step", "f"},
               {"run", "count"}, {"settled", "count"}, {"reason", "count"}});
@@ -1601,6 +1609,31 @@ void Logger::AddMapFilter(int64_t tNs, int lmBefore, int lmAfter, int minObs,
 }
 
 void Logger::PrintMapFilter() { Emit("map_filter"); }
+
+void Logger::AddMapViOpt(int64_t tNs, int iterations, int rejected,
+                         double errorBefore, double errorAfter, double lambda,
+                         int tracked, int activeKfs, int keyframes,
+                         int imuFactors, int landmarks, bool aborted,
+                         bool mature) {
+    if (!mpEnabled) return;
+    AggregateStats& s = mpAggregates.at("map_vi_opt");
+    s.add_int("t_ns", tNs);
+    s.add("iterations", double(iterations));
+    s.add("rejected", double(rejected));
+    s.add("error_before", errorBefore);
+    s.add("error_after", errorAfter);
+    s.add("lambda", lambda);
+    s.add("tracked", double(tracked));
+    s.add("active_kfs", double(activeKfs));
+    s.add("keyframes", double(keyframes));
+    s.add("imu_factors", double(imuFactors));
+    s.add("landmarks", double(landmarks));
+    s.add("aborted", aborted ? 1.0 : 0.0);
+    s.add("mature", mature ? 1.0 : 0.0);
+    s.CommitRow();
+}
+
+void Logger::PrintMapViOpt() { Emit("map_vi_opt"); }
 
 void Logger::AddMapScaleSettle(int64_t tNs, int64_t epoch, double step,
                                int run, bool settled, int reason) {

@@ -249,14 +249,14 @@ int main(int argc, char** argv) {
     }
 
     // ── Test assertions ─────────────────────────────────────────────
-    auto local_mapper = controller->GetLocalMapper();
+    auto local_mapper = controller->GetMapper();
 
     if (!local_mapper) {
         std::cerr << "FAIL: LocalMapper is null" << std::endl;
         return 1;
     }
 
-    size_t fp_size = local_mapper->frame_poses.size();
+    size_t fp_size = local_mapper->NumKeyframes();
     size_t max_size = local_mapper->mpMaxLocalMapSize;
 
     std::cout << "LocalMapper frame_poses.size() = " << fp_size << std::endl;

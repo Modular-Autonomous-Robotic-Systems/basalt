@@ -165,8 +165,16 @@ VioConfig::VioConfig() {
   local_mapper_max_threads = 0;
   local_mapper_max_span_s = 0.0;
   local_mapper_match_neighbours = 5;
+  local_mapper_type = LocalMapperType::VI;
+  local_mapper_kf_max_interval_s = 0.3;
+  local_mapper_vi_max_imu_span_s = 3.0;
+  local_mapper_vi_kf_min_interval_s = 0.3;
   local_mapper_scale_settle_thresh = 0.0;
   local_mapper_scale_settle_count = 3;
+  local_mapper_vi_reintegrate_bg_thresh = 0.01;
+  local_mapper_vi_active_s = 3.0;
+  local_mapper_vi_max_landmarks = 150;
+  local_mapper_vi_scale_fuse_w = 0.5;
 }
 
 void VioConfig::save(const std::string& filename) {
@@ -212,6 +220,27 @@ void load_minimal(const Archive& ar,
     linearization_type = lin_enum.value();
   } else {
     std::cerr << "Could not find the LinearizationType for " << name
+              << std::endl;
+    std::abort();
+  }
+}
+
+template <class Archive>
+std::string save_minimal(const Archive& ar,
+                         const basalt::LocalMapperType& local_mapper_type) {
+  UNUSED(ar);
+  return std::string(magic_enum::enum_name(local_mapper_type));
+}
+
+template <class Archive>
+void load_minimal(const Archive& ar, basalt::LocalMapperType& local_mapper_type,
+                  const std::string& name) {
+  UNUSED(ar);
+  auto type = magic_enum::enum_cast<basalt::LocalMapperType>(name);
+  if (type.has_value()) {
+    local_mapper_type = type.value();
+  } else {
+    std::cerr << "Could not find the LocalMapperType for " << name
               << std::endl;
     std::abort();
   }
@@ -336,7 +365,15 @@ void serialize(Archive& ar, basalt::VioConfig& config) {
   ar(CEREAL_NVP(config.local_mapper_max_threads));
   ar(CEREAL_NVP(config.local_mapper_max_span_s));
   ar(CEREAL_NVP(config.local_mapper_match_neighbours));
+  ar(CEREAL_NVP(config.local_mapper_type));
+  ar(CEREAL_NVP(config.local_mapper_kf_max_interval_s));
+  ar(CEREAL_NVP(config.local_mapper_vi_max_imu_span_s));
+  ar(CEREAL_NVP(config.local_mapper_vi_kf_min_interval_s));
   ar(CEREAL_NVP(config.local_mapper_scale_settle_thresh));
   ar(CEREAL_NVP(config.local_mapper_scale_settle_count));
+  ar(CEREAL_NVP(config.local_mapper_vi_reintegrate_bg_thresh));
+  ar(CEREAL_NVP(config.local_mapper_vi_active_s));
+  ar(CEREAL_NVP(config.local_mapper_vi_max_landmarks));
+  ar(CEREAL_NVP(config.local_mapper_vi_scale_fuse_w));
 }
 }  // namespace cereal

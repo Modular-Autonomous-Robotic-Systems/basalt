@@ -3,6 +3,7 @@
 #include <basalt/optical_flow/optical_flow.h>
 #include <basalt/utils/vio_config.h>
 #include <basalt/vi_estimator/local_mapper.h>
+#include <basalt/vi_estimator/local_mapper_vi.h>
 #include <basalt/vi_estimator/vio_estimator.h>
 #include <basalt/visualisation/utils.h>  // basalt::GtPose
 
@@ -63,6 +64,8 @@ public:
                         std::optional<Sophus::SE3d> gtcw = std::nullopt);
 
     std::shared_ptr<basalt::LocalMapper> GetLocalMapper() const;
+    // The mapper selected by local_mapper_type, never null after initialize.
+    std::shared_ptr<basalt::MapperBase<double>> GetMapper() const;
     basalt::VioEstimatorBase<double>::Ptr GetVIO() const;
     basalt::OpticalFlowBase::Ptr GetOpticalFlow() const;
     basalt::Calibration<double>& GetCalibration();
@@ -92,6 +95,7 @@ private:
     tbb::concurrent_bounded_queue<basalt::MargData::Ptr> local_map_input_queue_;
     tbb::concurrent_bounded_queue<basalt::Keyframe::Ptr> local_map_kf_queue_;
     std::shared_ptr<basalt::LocalMapper> local_mapper_;
+    std::shared_ptr<basalt::MapperBase<double>> mpMapper;
 
     basalt::Logger::Ptr mpLogger;
 

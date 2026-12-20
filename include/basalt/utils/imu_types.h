@@ -497,6 +497,9 @@ struct Keyframe {
     PoseStateWithLin<double> pose;
     OpticalFlowResult::Ptr opt_flow_res;
     int64_t mGsEpoch = 0;
+    PoseVelBiasState<double> mState;
+    int64_t mPrevKfTNs = -1;
+    std::vector<ImuData<double>> mvImuSamples;
 
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 };

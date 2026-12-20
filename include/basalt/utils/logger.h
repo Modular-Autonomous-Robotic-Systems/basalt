@@ -425,6 +425,11 @@ public:
                      double thresh);
     void PrintMapFilter();
 
+    void AddMapViOpt(int64_t tNs, int iterations, int rejected,
+                     double errorBefore, double errorAfter, double lambda,
+                     int tracked, int activeKfs, int keyframes, int imuFactors,
+                     int landmarks, bool aborted, bool mature);
+    void PrintMapViOpt();
     void AddMapScaleSettle(int64_t tNs, int64_t epoch, double step, int run,
                            bool settled, int reason);
     void PrintMapScaleSettle();

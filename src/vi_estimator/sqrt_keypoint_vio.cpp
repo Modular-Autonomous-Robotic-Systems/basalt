@@ -429,6 +429,8 @@ SqrtKeypointVioEstimator<Scalar>::ProcessFrame(
         if (imuAhead) {
             while (imuData->t_ns <= curr_frame->t_ns) {
                 meas->integrate(*imuData, this->mpAccelCov, this->mpGyroCov);
+                if (this->mpKFOutputQueue)
+                    mvpKfImuSamples.push_back(imuData->template cast<double>());
                 mvpStationaryWindow.push_back(
                     {imuData->t_ns, imuData->accel, imuData->gyro});
                 while (!mvpStationaryWindow.empty() &&
@@ -466,6 +468,8 @@ SqrtKeypointVioEstimator<Scalar>::ProcessFrame(
             int64_t tmp = imuData->t_ns;
             imuData->t_ns = curr_frame->t_ns;
             meas->integrate(*imuData, this->mpAccelCov, this->mpGyroCov);
+            if (this->mpKFOutputQueue)
+                mvpKfImuSamples.push_back(imuData->template cast<double>());
             imuData->t_ns = tmp;
         }
 
@@ -2564,10 +2568,16 @@ void SqrtKeypointVioEstimator<Scalar_>::optimize_and_marg(
 // marginalisation so the pose shipped is the jointly optimised one.
 template <class Scalar_>
 void SqrtKeypointVioEstimator<Scalar_>::PublishKeyframe() {
-    if (!mpIsCurrentFrameKF) return;
+    const bool due = config.local_mapper_kf_max_interval_s > 0 &&
+                     mpLastPublishedKfTNs >= 0 &&
+                     double(last_state_t_ns - mpLastPublishedKfTNs) * 1e-9 >=
+                         config.local_mapper_kf_max_interval_s;
+    if (!mpIsCurrentFrameKF && !due) return;
     mpIsCurrentFrameKF = false;
 
     if (!this->mpKFOutputQueue) return;
+    std::vector<ImuData<double>> vSamples;
+    vSamples.swap(mvpKfImuSamples);
 
     const auto it_state = frame_states.find(last_state_t_ns);
     const auto it_flow = prev_opt_flow_res.find(last_state_t_ns);
@@ -2587,8 +2597,20 @@ void SqrtKeypointVioEstimator<Scalar_>::PublishKeyframe() {
     if (this->mGsCorrectionLog) {
         kf->mGsEpoch = this->mGsCorrectionLog->LatestEpoch();
     }
+    kf->mState = it_state->second.getState().template cast<double>();
+    kf->mPrevKfTNs = mpLastPublishedKfTNs;
+    kf->mvImuSamples = vSamples;
 
-    this->mpKFOutputQueue->push(kf);
+    // A mapper slower than the keyframe rate must never stall the estimator,
+    // as the state and visualisation taps already ensure. On a refusal the
+    // samples are kept, so they join the next keyframe published and the
+    // mapper's inertial stream stays contiguous.
+    if (!this->mpKFOutputQueue->try_push(kf)) {
+        mvpKfImuSamples = std::move(vSamples);
+        mpKfQueueDropped++;
+        return;
+    }
+    mpLastPublishedKfTNs = last_state_t_ns;
 }
 
 template <class Scalar_>
@@ -3594,6 +3616,8 @@ void SqrtKeypointVioEstimator<Scalar_>::StopDelayedMarg() {
 
 template <class Scalar_>
 void SqrtKeypointVioEstimator<Scalar_>::debug_finalize() {
+    std::cout << "Keyframes refused by the mapper queue: " << mpKfQueueDropped
+              << std::endl;
     // mpLogger->PrintSummary();
     mpLogger->SaveLegacyStats();
     mpLogger->SaveAll();

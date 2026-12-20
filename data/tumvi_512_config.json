@@ -109,7 +109,15 @@
         "config.local_mapper_max_threads": 0,
         "config.local_mapper_max_span_s": 0.0,
         "config.local_mapper_match_neighbours": 5,
+        "config.local_mapper_type": "NFR",
+        "config.local_mapper_kf_max_interval_s": 0.0,
+        "config.local_mapper_vi_max_imu_span_s": 3.0,
+        "config.local_mapper_vi_kf_min_interval_s": 0.3,
         "config.local_mapper_scale_settle_thresh": 0.0,
-        "config.local_mapper_scale_settle_count": 3
+        "config.local_mapper_scale_settle_count": 3,
+        "config.local_mapper_vi_reintegrate_bg_thresh": 0.01,
+        "config.local_mapper_vi_active_s": 3.0,
+        "config.local_mapper_vi_max_landmarks": 150,
+        "config.local_mapper_vi_scale_fuse_w": 0.5
     }
 }
