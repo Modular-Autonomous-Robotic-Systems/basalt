@@ -68,7 +68,7 @@ make -j8
 * [Development environment setup.](doc/DevSetup.md)
 
 ## Licence
-The code is provided under a BSD 3-clause license. See the LICENSE file for details.
+The code is provided under the GNU General Public License version 3. See the LICENSE file for details. Note, 2026-12-20. This sentence previously named a BSD 3-clause license, which the GPLv3 text of the LICENSE file replaced.
 Note also the different licenses of thirdparty submodules.
 
 Some improvements are ported back from the fork
