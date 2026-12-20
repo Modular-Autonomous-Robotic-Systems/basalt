@@ -3339,17 +3339,18 @@ void SqrtKeypointVioEstimator<Scalar_>::GetLocalMapPoses(
           config.vio_local_map_rot_std_deg <= 0)))
         return;
 
-    const int64_t latest = this->mGsCorrectionLog
-                               ? this->mGsCorrectionLog->LatestEpoch()
-                               : 0;
+    const int64_t latest =
+        this->mGsCorrectionLog ? this->mGsCorrectionLog->LatestEpoch() : 0;
+    // Both mappers follow the estimator's corrections, so their poses are
+    // carried to the latest epoch.
+    const bool carry = this->mGsCorrectionLog != nullptr;
     for (const auto& [id, entry] : mvpLocalMapPoses) {
         if (aom.abs_order_map.count(id) == 0) continue;
         const auto& [T, epoch] = entry;
         vIds.push_back(id);
-        vPoses.push_back(this->mGsCorrectionLog
-                             ? this->mGsCorrectionLog->Between(epoch, latest)
-                                   .Apply(T)
-                             : T);
+        vPoses.push_back(
+            carry ? this->mGsCorrectionLog->Between(epoch, latest).Apply(T)
+                  : T);
     }
 }
 

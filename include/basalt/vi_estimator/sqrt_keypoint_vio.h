@@ -232,8 +232,7 @@ public:
         double mGradLocalMap = 0, mHessLocalMap = 0;
         double mSigmaStep = 0;
     };
-    void LocalMapGaps(const AbsOrderMap& aom,
-                      LocalMapDiagnostics& diag) const;
+    void LocalMapGaps(const AbsOrderMap& aom, LocalMapDiagnostics& diag) const;
     // Whitened rows of relative pose factors measured in the metric world,
     // with the scale of the gravity and scale block when it is active.
     void RelPoseFactorRows(const AbsOrderMap& aom,
@@ -250,10 +249,10 @@ public:
     // Rows of the pose error of every shared keyframe carried by Tmw, with
     // columns for the translation and yaw of Tmw only, each weighted by the
     // inverse of their number.
-    void GlobalMapPoseDriftRows2(
-        const Eigen::aligned_vector<DriftPair>& vPairs, const Sophus::SE3d& Tmw,
-        Eigen::MatrixXd& J, Eigen::VectorXd& r, double* maxTrans = nullptr,
-        double* maxRot = nullptr) const;
+    void GlobalMapPoseDriftRows2(const Eigen::aligned_vector<DriftPair>& vPairs,
+                                 const Sophus::SE3d& Tmw, Eigen::MatrixXd& J,
+                                 Eigen::VectorXd& r, double* maxTrans = nullptr,
+                                 double* maxRot = nullptr) const;
     // A pose, point or state carried from the window's world to the mapper's.
     Sophus::SE3d ToMapFrame(const Sophus::SE3d& T) const;
     Eigen::Vector3d ToMapFrame(const Eigen::Vector3d& p) const;

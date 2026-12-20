@@ -41,10 +41,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <Eigen/Dense>
 #include <atomic>
-#include <cmath>
 #include <basalt/utils/eigen_utils.hpp>
 #include <basalt/utils/sophus_utils.hpp>
 #include <cereal/cereal.hpp>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -141,7 +141,8 @@ struct PoseVelBiasStateWithLin {
     inline int64_t getT_ns() const { return state_linearized.t_ns; }
 
     // Applies R <- Q R, p <- s Q p, v <- s Q v to the linearisation point and
-    // maps delta by blkdiag(sQ, Q, sQ, I, I), plans/gravity_scale_optimisation.md §2.7.
+    // maps delta by blkdiag(sQ, Q, sQ, I, I),
+    // plans/gravity_scale_optimisation.md §2.7.
     void TransformBySim3(const Sophus::SO3<Scalar>& Q, Scalar s) {
         const Eigen::Matrix<Scalar, 3, 3> Qm = Q.matrix();
         state_linearized.T_w_i.so3() = Q * state_linearized.T_w_i.so3();
